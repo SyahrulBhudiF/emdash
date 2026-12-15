@@ -91,6 +91,8 @@ export default defineConfig({
 		"src/db/libsql-migrations.ts",
 		"src/db/postgres.ts",
 		"src/db/postgres-migrations.ts",
+		"src/db/mssql.ts",
+		"src/db/mssql-migrations.ts",
 		"src/migrations/index.ts",
 		// Query instrumentation (used by first-party adapters like @emdash-cms/cloudflare)
 		"src/database/instrumentation.ts",
@@ -239,6 +241,8 @@ export default defineConfig({
 		// Dialect-specific packages
 		"@libsql/kysely-libsql",
 		"pg",
+		"tedious",
+		"tarn",
 		// Optional S3 storage deps -- resolved at runtime only when used
 		/^@aws-sdk\//,
 		// Build tooling (CLI-time dependency with native bindings)

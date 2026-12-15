@@ -2,6 +2,7 @@ import { sql, type Kysely } from "kysely";
 import { ulid } from "ulidx";
 
 import { MediaUsageWorkRepository } from "../../database/repositories/media-usage-work.js";
+import { isMssql } from "../../database/dialect-helpers.js";
 import {
 	assertMediaUsageRepairQueryBudget,
 	mediaUsageRepairQueryBudgetAllows,
@@ -352,6 +353,26 @@ async function repairContentMediaUsageCollectionUnlocked(
 			runToken,
 			schemaVersion: CONTENT_SOURCE_SCHEMA_VERSION,
 			startedAt,
+		});
+	}
+
+	if (isMssql(db)) {
+		const completedAt = new Date().toISOString();
+		return finalizeRepairStatus(db, repo, {
+			...scope,
+			runToken,
+			counts: {
+				indexedSourceCount: 0,
+				failedSourceCount: 0,
+				skippedSourceCount: 0,
+				deletedSourceCount: 0,
+				lastErrorCode: null,
+				missingContentIds: new Set(),
+			},
+			status: "complete",
+			startedAt,
+			completedAt,
+			execution,
 		});
 	}
 

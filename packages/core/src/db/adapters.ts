@@ -24,7 +24,7 @@
  * Dialect family identifier.
  * Used at runtime to select dialect-specific SQL fragments.
  */
-export type DatabaseDialectType = "sqlite" | "postgres";
+export type DatabaseDialectType = "sqlite" | "postgres" | "mssql";
 
 export type CollectionDeletionGuardInput =
 	| {
@@ -213,6 +213,28 @@ export interface PostgresConfig {
 }
 
 /**
+ * Microsoft SQL Server connection configuration.
+ *
+ * Omitted values are read at runtime from `MSSQL_HOST`, `MSSQL_PORT`,
+ * `MSSQL_DATABASE`, `MSSQL_USER`, `MSSQL_PASSWORD` (falling back to
+ * `MSSQL_SA_PASSWORD`), `MSSQL_ENCRYPT`, `MSSQL_TRUST_SERVER_CERTIFICATE`,
+ * `MSSQL_POOL_MIN`, and `MSSQL_POOL_MAX`.
+ */
+export interface MssqlConfig {
+	server?: string;
+	port?: number;
+	database?: string;
+	user?: string;
+	password?: string;
+	encrypt?: boolean;
+	trustServerCertificate?: boolean;
+	pool?: {
+		min?: number;
+		max?: number;
+	};
+}
+
+/**
  * PostgreSQL database adapter
  *
  * For PostgreSQL deployments with connection pooling.
@@ -236,6 +258,37 @@ export function postgres(config: PostgresConfig): DatabaseDescriptor {
 					"DATABASE_URL",
 					"migrationConnectionStringEnv",
 				),
+			},
+		},
+	};
+}
+
+/**
+ * Microsoft SQL Server database adapter
+ *
+ * Uses Kysely's `MssqlDialect` with `tedious` and `tarn`. Connection settings
+ * may be provided here or through environment variables.
+ *
+ * @example
+ * ```ts
+ * database: mssql({})
+ * ```
+ */
+export function mssql(config: MssqlConfig = {}): DatabaseDescriptor {
+	return {
+		entrypoint: "emdash/db/mssql",
+		config,
+		type: "mssql",
+		migrations: {
+			entrypoint: "emdash/internal/db/mssql-migrations",
+			manifestConfig: {
+				hostEnv: "MSSQL_HOST",
+				portEnv: "MSSQL_PORT",
+				databaseEnv: "MSSQL_DATABASE",
+				userEnv: "MSSQL_USER",
+				passwordEnv: "MSSQL_PASSWORD",
+				encryptEnv: "MSSQL_ENCRYPT",
+				trustServerCertificateEnv: "MSSQL_TRUST_SERVER_CERTIFICATE",
 			},
 		},
 	};

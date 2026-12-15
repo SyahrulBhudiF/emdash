@@ -12,6 +12,7 @@ import { sql, type Kysely } from "kysely";
 
 import { apiError } from "../api/error.js";
 import { findMediaUsageActivationWriteFenceError } from "../api/media-usage-write-fence.js";
+import { isMssql } from "../database/dialect-helpers.js";
 import type { Database } from "../database/types.js";
 import { isMissingTableError } from "../utils/db-errors.js";
 
@@ -72,6 +73,8 @@ export async function readSiteWriteFence(
 		| { media_state: string | null; import_id: string | null; export_id: string | null }
 		| undefined;
 	try {
+		const top = isMssql(db) ? sql`TOP 1 ` : sql``;
+		const limit = isMssql(db) ? sql`` : sql` LIMIT 1`;
 		const result = await sql<{
 			media_state: string | null;
 			import_id: string | null;
@@ -83,18 +86,18 @@ export async function readSiteWriteFence(
 					WHERE task_key = 'incremental_capture'
 				) AS media_state,
 				(
-					SELECT id FROM _emdash_transfer_operations
+					SELECT ${top}id FROM _emdash_transfer_operations
 					WHERE kind = 'import'
 						AND (
 							state IN ('running', 'verifying')
 							OR (state IN ('failed', 'cancelled') AND mutation_started_at IS NOT NULL)
 						)
-					LIMIT 1
+					${limit}
 				) AS import_id,
 				(
-					SELECT id FROM _emdash_transfer_operations
+					SELECT ${top}id FROM _emdash_transfer_operations
 					WHERE kind = 'export' AND state = 'running'
-					LIMIT 1
+					${limit}
 				) AS export_id
 		`.execute(db);
 		row = result.rows[0];

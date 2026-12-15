@@ -26,6 +26,7 @@ import { sql, type Kysely } from "kysely";
 
 import type { Database } from "../database/types.js";
 import { validateIdentifier } from "../database/validate.js";
+import { isMssql } from "../database/dialect-helpers.js";
 
 export type ScaffoldItem =
 	| { type: "collection"; id: string; slug: string }
@@ -98,11 +99,14 @@ export async function inspectPortableDomain(
 	const blockers: DomainBlocker[] = [];
 	const seededScaffold: ScaffoldItem[] = [];
 
+	const top = isMssql(db) ? sql.raw("TOP 1 ") : sql``;
+	const limit = isMssql(db) ? sql`` : sql.raw(" LIMIT 1");
 	const probes = MUST_BE_EMPTY.map(
-		(table, index) => sql`(SELECT 1 FROM ${sql.ref(table)} LIMIT 1) AS ${sql.ref(`t${index}`)}`,
+		(table, index) =>
+			sql`(SELECT ${top}1 FROM ${sql.ref(table)}${limit}) AS ${sql.ref(`t${index}`)}`,
 	);
 	probes.push(
-		sql`(SELECT 1 FROM _emdash_sections WHERE source <> 'theme' LIMIT 1) AS ${sql.ref("user_sections")}`,
+		sql`(SELECT ${top}1 FROM _emdash_sections WHERE source <> 'theme'${limit}) AS ${sql.ref("user_sections")}`,
 	);
 	const occupied = await sql<Record<string, unknown>>`SELECT ${sql.join(probes)}`.execute(db);
 	const flags = occupied.rows[0] ?? {};
@@ -143,7 +147,7 @@ export async function inspectPortableDomain(
 	if (seeded.length > 0) {
 		const contentProbes = seeded.map((collection, index) => {
 			validateIdentifier(collection.slug, "collection slug");
-			return sql`(SELECT 1 FROM ${sql.ref(`ec_${collection.slug}`)} LIMIT 1) AS ${sql.ref(`c${index}`)}`;
+			return sql`(SELECT ${top}1 FROM ${sql.ref(`ec_${collection.slug}`)}${limit}) AS ${sql.ref(`c${index}`)}`;
 		});
 		const content = await sql<Record<string, unknown>>`SELECT ${sql.join(contentProbes)}`.execute(
 			db,

@@ -1,7 +1,7 @@
 import type { Kysely, RawBuilder } from "kysely";
 import { sql } from "kysely";
 
-import { isPostgres } from "../dialect-helpers.js";
+import { isMssql, isPostgres } from "../dialect-helpers.js";
 import type { Database } from "../types.js";
 
 export interface EntryLock {
@@ -242,6 +242,9 @@ export function leaseIsLive(db: Kysely<Database>, column: string, offsetSeconds 
 /** Whether `column` is at or before the database clock's now plus `offsetSeconds`. */
 export function leaseHasExpired(db: Kysely<Database>, column: string, offsetSeconds = 0) {
 	const at = sql.ref(column);
+	if (isMssql(db)) {
+		return sql<boolean>`${at} <= ${timestampOffset(db, offsetSeconds)}`;
+	}
 	return isPostgres(db)
 		? sql<boolean>`${at}::timestamptz <= clock_timestamp() + (${offsetSeconds} * INTERVAL '1 second')`
 		: sql<boolean>`${at} <= ${timestampOffset(db, offsetSeconds)}`;
@@ -249,6 +252,9 @@ export function leaseHasExpired(db: Kysely<Database>, column: string, offsetSeco
 
 /** The database clock's now plus `offsetSeconds`, as ISO 8601 with milliseconds and `Z`. */
 export function timestampOffset(db: Kysely<Database>, offsetSeconds: number): RawBuilder<string> {
+	if (isMssql(db)) {
+		return sql<string>`convert(varchar(23), dateadd(second, ${offsetSeconds}, sysutcdatetime()), 126) + 'Z'`;
+	}
 	if (isPostgres(db)) {
 		return sql<string>`to_char(
 			(clock_timestamp() AT TIME ZONE 'UTC') + (${offsetSeconds} * INTERVAL '1 second'),

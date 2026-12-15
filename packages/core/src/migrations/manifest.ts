@@ -45,7 +45,7 @@ export const migrationManifestV1Schema = z
 		i18n: i18nConfigSchema.nullable(),
 		database: z
 			.object({
-				type: z.enum(["sqlite", "postgres"]),
+				type: z.enum(["sqlite", "postgres", "mssql"]),
 				executorEntrypoint: z.string().regex(EXECUTOR_ENTRYPOINT_PATTERN),
 				executorConfig: z.unknown(),
 			})

@@ -8,6 +8,7 @@ import type { Kysely, RawBuilder } from "kysely";
 import { sql } from "kysely";
 
 import { encodeCursor, decodeCursor, InvalidCursorError } from "../database/repositories/types.js";
+import { isMssql } from "../database/dialect-helpers.js";
 import type { Database } from "../database/types.js";
 import { validateIdentifier } from "../database/validate.js";
 import { resolveConfiguredLocale } from "../i18n/config.js";
@@ -289,6 +290,18 @@ async function searchSingleCollection(
 	// Validate before any raw SQL interpolation
 	validateIdentifier(collection, "collection slug");
 
+	if (isMssql(db)) {
+		return searchSingleCollectionMssql(
+			db,
+			collection,
+			query,
+			options,
+			metadata,
+			rankAcrossCollections,
+			trailingSlash,
+		);
+	}
+
 	const ftsManager = new FTSManager(db);
 	const ftsTable = ftsManager.getFtsTableName(collection);
 	const contentTable = ftsManager.getContentTableName(collection);
@@ -469,6 +482,194 @@ async function resolveSearchResultUrl(
 	);
 }
 
+function parseMssqlSearchTerms(query: string): string[] {
+	const terms = query.match(/"[^"]+"|\S+/g) ?? [];
+	return terms
+		.map((term) => term.replace(/^"|"$/g, "").trim())
+		.filter((term) => term.length > 0 && !/^(AND|OR|NOT|NEAR)$/i.test(term));
+}
+
+function collectJsonText(value: unknown, output: string[]): void {
+	if (typeof value === "string") {
+		output.push(value);
+		return;
+	}
+	if (Array.isArray(value)) {
+		for (const item of value) collectJsonText(item, output);
+		return;
+	}
+	if (typeof value === "object" && value !== null) {
+		for (const [key, item] of Object.entries(value)) {
+			if (["text", "alt", "caption", "code"].includes(key)) collectJsonText(item, output);
+		}
+	}
+}
+
+function buildMssqlSnippet(source: string | null, terms: string[]): string | undefined {
+	if (!source) return undefined;
+	let text = source;
+	if (source.trim().startsWith("[") || source.trim().startsWith("{")) {
+		try {
+			const extracted: string[] = [];
+			collectJsonText(JSON.parse(source), extracted);
+			if (extracted.length > 0) text = extracted.join(" ");
+		} catch {
+			// Keep the raw text when it is not valid JSON.
+		}
+	}
+	const lower = text.toLowerCase();
+	const firstMatch = terms
+		.map((term) => lower.indexOf(term.toLowerCase()))
+		.filter((index) => index >= 0)
+		.sort((a, b) => a - b)[0];
+	const start = firstMatch === undefined ? 0 : Math.max(0, firstMatch - 60);
+	const snippet = text.slice(start, start + 220);
+	let marked = snippet;
+	for (const term of [...terms].sort((a, b) => b.length - a.length)) {
+		const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		if (!escaped) continue;
+		marked = marked.replace(new RegExp(`(${escaped})`, "gi"), "<mark>$1</mark>");
+	}
+	return marked;
+}
+
+async function searchSingleCollectionMssql(
+	db: Kysely<Database>,
+	collection: string,
+	query: string,
+	options: CollectionSearchOptions,
+	metadata: CollectionSearchMetadata,
+	rankAcrossCollections: boolean,
+	trailingSlash?: ContentRoutePathOptions["trailingSlash"],
+): Promise<RankedSearchResult[]> {
+	const ftsManager = new FTSManager(db);
+	const contentTable = ftsManager.getContentTableName(collection);
+	const limit = Math.max(1, Math.min(1000, Math.trunc(options.limit ?? 20)));
+	const status = options.status ?? "published";
+	const locale = options.locale ? resolveConfiguredLocale(options.locale) : undefined;
+	const terms = parseMssqlSearchTerms(query);
+	if (terms.length === 0) return [];
+
+	const { searchableFields, hasTitle, config } = metadata;
+	const { weights, titleField } = config;
+	const titleCandidate = titleField ?? (hasTitle ? "title" : undefined);
+	const titleColumn =
+		options.scope === "title"
+			? titleField && searchableFields.includes(titleField)
+				? titleField
+				: searchableFields.includes("title")
+					? "title"
+					: undefined
+			: titleCandidate;
+	const fields =
+		options.scope === "title"
+			? titleColumn
+				? [titleColumn]
+				: []
+			: searchableFields;
+	if (fields.length === 0) return [];
+	for (const field of fields) validateIdentifier(field, "searchable field");
+	if (titleColumn) validateIdentifier(titleColumn, "title field");
+
+	const titleExpr = titleColumn ? sql`c.${sql.ref(titleColumn)}` : sql`NULL`;
+	const fieldMatches = (field: string) =>
+		sql`(${sql.join(
+			terms.map(
+				(term) =>
+					sql`CHARINDEX(LOWER(${term}), LOWER(COALESCE(CAST(c.${sql.ref(field)} AS nvarchar(max)), ''))) > 0`,
+			),
+			sql` AND `,
+		)})`;
+	const where = sql.join(
+		terms.map(
+			(term) =>
+				sql`(${sql.join(
+					fields.map(
+						(field) =>
+							sql`CHARINDEX(LOWER(${term}), LOWER(COALESCE(CAST(c.${sql.ref(field)} AS nvarchar(max)), ''))) > 0`,
+					),
+					sql` OR `,
+				)})`,
+		),
+		sql` AND `,
+	);
+	const score = sql.join(
+		fields.map((field) => {
+			const weight = weights?.[field] ?? 1;
+			const matches = terms.map(
+				(term) =>
+					sql`CASE WHEN CHARINDEX(LOWER(${term}), LOWER(COALESCE(CAST(c.${sql.ref(field)} AS nvarchar(max)), ''))) > 0 THEN 1 ELSE 0 END`,
+			);
+			return sql`(${weight} * (${sql.join(matches, sql` + `)}))`;
+		}),
+		sql` + `,
+	);
+	const titleTier = titleColumn
+		? sql`CASE
+			WHEN LOWER(LTRIM(RTRIM(CAST(c.${sql.ref(titleColumn)} AS nvarchar(max))))) = LOWER(${query.trim()}) THEN 2
+			WHEN ${fieldMatches(titleColumn)} THEN 1
+			ELSE 0 END`
+		: sql`0`;
+	const titleLength = titleColumn
+		? sql`COALESCE(LEN(CAST(c.${sql.ref(titleColumn)} AS nvarchar(max))), 0)`
+		: sql`0`;
+	const snippetField = titleColumn ?? fields[0];
+	const snippetExpr = snippetField
+		? sql`CAST(c.${sql.ref(snippetField)} AS nvarchar(max))`
+		: sql`NULL`;
+	const innerOrderBy = rankAcrossCollections
+		? sql`ORDER BY ${titleTier} DESC,
+			CASE WHEN ${titleTier} = 1 THEN ${titleLength} ELSE 0 END ASC,
+			${score} DESC, ${titleLength} ASC, c.id ASC`
+		: sql`ORDER BY ${score} DESC, ${titleTier} DESC, c.id ASC`;
+	const outerOrderBy = rankAcrossCollections
+		? sql`ORDER BY title_match_tier DESC,
+			CASE WHEN title_match_tier = 1 THEN title_length ELSE 0 END ASC,
+			score DESC, raw_score DESC, title_length ASC, id ASC`
+		: sql`ORDER BY score DESC, title_match_tier DESC, id ASC`;
+	const rows = await sql<{
+		id: string;
+		slug: string | null;
+		locale: string;
+		title: string | null;
+		published_at: string | null;
+		snippet_source: string | null;
+		score: number;
+		title_match_tier: number;
+		raw_score: number;
+		title_length: number;
+	}>`
+		WITH ranked AS (
+			SELECT TOP (${limit}) c.id, c.slug, c.locale, c.published_at, ${titleExpr} AS title,
+				${snippetExpr} AS snippet_source,
+				${score} AS score, ${titleTier} AS title_match_tier,
+				${score} AS raw_score, ${titleLength} AS title_length
+			FROM ${sql.ref(contentTable)} AS c
+			WHERE c.status = ${status}
+				AND c.deleted_at IS NULL
+				${locale ? sql`AND ${localeMatches("c.locale", locale)}` : sql``}
+				AND ${where}
+			${innerOrderBy}
+		)
+		SELECT * FROM ranked ${outerOrderBy}
+	`.execute(db);
+	return Promise.all(
+		rows.rows.map(async (row) => ({
+			url: await resolveSearchResultUrl(collection, metadata, row, trailingSlash),
+			collection,
+			id: row.id,
+			slug: row.slug,
+			locale: row.locale,
+			title: row.title ?? undefined,
+			snippet: buildMssqlSnippet(row.snippet_source, terms),
+			score: Number(row.score),
+			titleMatchTier: Number(row.title_match_tier),
+			rawScore: Number(row.raw_score),
+			titleLength: Number(row.title_length),
+		})),
+	);
+}
+
 // Module-scope regexes so the engine doesn't recompile per call —
 // snippet sanitization runs on every search result.
 const SNIPPET_AMP_RE = /&/g;
@@ -592,6 +793,37 @@ export async function getSuggestions(
 
 			// Validate before raw SQL interpolation
 			validateIdentifier(collection, "collection slug");
+
+			if (isMssql(db)) {
+				const term = query.trim();
+				if (!term) return [];
+				const contentTable = ftsManager.getContentTableName(collection);
+				const rows = await sql<{
+					id: string;
+					slug: string | null;
+					locale: string;
+					published_at: string | null;
+					title: string;
+				}>`
+					SELECT TOP (${limit}) c.id, c.slug, c.locale, c.published_at, ${titleExpr} AS title
+					FROM ${sql.ref(contentTable)} AS c
+					WHERE c.status = ${"published"}
+						AND c.deleted_at IS NULL
+						AND ${titleExpr} IS NOT NULL
+						AND CHARINDEX(LOWER(${term}), LOWER(CAST(${titleExpr} AS nvarchar(max)))) > 0
+						${locale ? sql`AND ${localeMatches("c.locale", locale)}` : sql``}
+					ORDER BY title ASC
+				`.execute(db);
+				return Promise.all(
+					rows.rows.map(async (row) => ({
+						url: await resolveSearchResultUrl(collection, collectionMetadata, row, trailingSlash),
+						collection,
+						id: row.id,
+						slug: row.slug,
+						title: row.title,
+					})),
+				);
+			}
 
 			const ftsTable = ftsManager.getFtsTableName(collection);
 			const contentTable = ftsManager.getContentTableName(collection);

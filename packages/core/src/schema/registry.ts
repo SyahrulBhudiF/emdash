@@ -14,6 +14,8 @@ import { deleteSharedCollectionRecords } from "../database/collection-cleanup.js
 import {
 	columnExists,
 	currentTimestamp,
+	indexExists,
+	isMssql,
 	isPostgres,
 	listTablesLike,
 	tableExists,
@@ -1374,6 +1376,8 @@ export class SchemaRegistry {
 						{
 							required: input.required,
 							defaultValue: input.defaultValue,
+							indexed: input.indexed,
+							unique: input.unique,
 						},
 						trx,
 					);
@@ -1607,7 +1611,7 @@ export class SchemaRegistry {
 					if (input.indexed) {
 						await this.createFieldIndex(collectionSlug, field.id, fieldSlug, trx);
 					} else {
-						await this.dropFieldIndex(field.id, trx);
+						await this.dropFieldIndex(field.id, trx, collectionSlug);
 					}
 					schemaMutated = true;
 				}
@@ -1759,7 +1763,7 @@ export class SchemaRegistry {
 				}
 
 				if (field.indexed) {
-					await this.dropFieldIndex(field.id, trx);
+					await this.dropFieldIndex(field.id, trx, collectionSlug);
 				}
 
 				// Drop column from content table — safe now because FTS triggers are gone.
@@ -1893,31 +1897,54 @@ export class SchemaRegistry {
 	): Promise<void> {
 		const conn = db ?? this.db;
 		const tableName = this.getTableName(slug);
+		const mssql = isMssql(conn);
 
 		let table: CreateTableBuilder<string, string> = conn.schema
 			.createTable(tableName)
-			.addColumn("id", "text", (col) => col.primaryKey())
-			.addColumn("slug", "text")
-			.addColumn("status", "text", (col) => col.defaultTo("draft"))
-			.addColumn("author_id", "text")
-			.addColumn("primary_byline_id", "text")
-			.addColumn("created_at", "text", (col) => col.defaultTo(currentTimestamp(conn)))
-			.addColumn("updated_at", "text", (col) => col.defaultTo(currentTimestamp(conn)))
-			.addColumn("published_at", "text")
-			.addColumn("scheduled_at", "text")
-			.addColumn("deleted_at", "text")
+			.addColumn("id", mssql ? sql`nvarchar(100)` : "text", (col) => col.primaryKey())
+			.addColumn("slug", mssql ? sql`nvarchar(100)` : "text")
+			.addColumn("status", mssql ? sql`nvarchar(64)` : "text", (col) => col.defaultTo("draft"))
+			.addColumn("author_id", mssql ? sql`nvarchar(100)` : "text")
+			.addColumn("primary_byline_id", mssql ? sql`nvarchar(100)` : "text")
+			.addColumn(
+				"created_at",
+				mssql ? sql`varchar(34)` : "text",
+				(col) => col.defaultTo(currentTimestamp(conn)),
+			)
+			.addColumn(
+				"updated_at",
+				mssql ? sql`varchar(34)` : "text",
+				(col) => col.defaultTo(currentTimestamp(conn)),
+			)
+			.addColumn("published_at", mssql ? sql`varchar(34)` : "text")
+			.addColumn("scheduled_at", mssql ? sql`varchar(34)` : "text")
+			.addColumn("deleted_at", mssql ? sql`varchar(34)` : "text")
 			.addColumn("version", "integer", (col) => col.defaultTo(1))
-			.addColumn("live_revision_id", "text", (col) => col.references("revisions.id"))
-			.addColumn("draft_revision_id", "text", (col) => col.references("revisions.id"))
-			.addColumn("locale", "text", (col) => col.notNull().defaultTo("en"))
-			.addColumn("translation_group", "text");
-		if (options.ifNotExists) table = table.ifNotExists();
+			.addColumn(
+				"live_revision_id",
+				mssql ? sql`nvarchar(100)` : "text",
+				(col) => col.references("revisions.id"),
+			)
+			.addColumn(
+				"draft_revision_id",
+				mssql ? sql`nvarchar(100)` : "text",
+				(col) => col.references("revisions.id"),
+			)
+			.addColumn(
+				"locale",
+				mssql ? sql`nvarchar(16)` : "text",
+				(col) => col.notNull().defaultTo("en"),
+			)
+			.addColumn("translation_group", mssql ? sql`nvarchar(100)` : "text");
+		if (options.ifNotExists && !mssql) table = table.ifNotExists();
 
 		for (const field of fields) {
 			if (isStoragelessField(field)) continue;
 
 			const columnName = this.getColumnName(field.slug);
-			const columnType = COLUMN_TYPE_TO_DATA_TYPE[FIELD_TYPE_TO_COLUMN[field.type]];
+			const columnType = mssql
+				? this.mssqlFieldType(field)
+				: COLUMN_TYPE_TO_DATA_TYPE[FIELD_TYPE_TO_COLUMN[field.type]];
 			table = table.addColumn(columnName, columnType, (column) => {
 				if (field.type === "blocks") return column.notNull().defaultTo("[]");
 				if (!field.required) return column;
@@ -1930,9 +1957,69 @@ export class SchemaRegistry {
 			});
 		}
 
-		await table
-			.addUniqueConstraint(`${tableName}_slug_locale_unique`, ["slug", "locale"])
-			.execute();
+		const existingTable = mssql && options.ifNotExists && (await tableExists(conn, tableName));
+		if (!existingTable) {
+			await table
+				.addUniqueConstraint(`${tableName}_slug_locale_unique`, ["slug", "locale"])
+				.execute();
+		}
+
+		if (mssql) {
+			const indexes: Array<{
+				name: string;
+				columns: string[];
+				unique?: boolean;
+				where?: string;
+			}> = [
+				{ name: `idx_${tableName}_slug`, columns: ["slug"] },
+				{
+					name: `idx_${tableName}_del_sched`,
+					columns: ["deleted_at", "scheduled_at"],
+					where: "scheduled_at IS NOT NULL",
+				},
+				{ name: `idx_${tableName}_live_revision`, columns: ["live_revision_id"] },
+				{ name: `idx_${tableName}_draft_revision`, columns: ["draft_revision_id"] },
+				{ name: `idx_${tableName}_author`, columns: ["author_id"] },
+				{ name: `idx_${tableName}_primary_byline`, columns: ["primary_byline_id"] },
+				{ name: `idx_${tableName}_locale`, columns: ["locale"] },
+				{ name: `idx_${tableName}_tg_locale`, columns: ["translation_group", "locale"] },
+				{
+					name: `idx_${tableName}_del_tg_locale`,
+					columns: ["deleted_at", "translation_group", "locale"],
+				},
+				{
+					name: `uidx_${tableName}_active_tg_locale`,
+					columns: ["translation_group", "locale"],
+					unique: true,
+					where: "deleted_at IS NULL AND translation_group IS NOT NULL",
+				},
+				{
+					name: `idx_${tableName}_deleted_updated_id`,
+					columns: ["deleted_at", "updated_at desc", "id desc"],
+				},
+				{ name: `idx_${tableName}_deleted_status`, columns: ["deleted_at", "status"] },
+				{
+					name: `idx_${tableName}_deleted_created_id`,
+					columns: ["deleted_at", "created_at desc", "id desc"],
+				},
+				{
+					name: `idx_${tableName}_deleted_published_id`,
+					columns: ["deleted_at", "published_at desc", "id desc"],
+				},
+				{
+					name: `idx_${tableName}_loc_upd`,
+					columns: ["deleted_at", "locale", "updated_at desc", "id desc"],
+				},
+				{
+					name: `idx_${tableName}_loc_crt`,
+					columns: ["deleted_at", "locale", "created_at desc", "id desc"],
+				},
+			];
+			for (const index of indexes) {
+				await this.createIndexIfMissing(conn, tableName, index);
+			}
+			return;
+		}
 
 		const createIndex = options.ifNotExists ? sql`CREATE INDEX IF NOT EXISTS` : sql`CREATE INDEX`;
 		const createUniqueIndex = options.ifNotExists
@@ -2047,6 +2134,33 @@ export class SchemaRegistry {
 		return `${this.getFieldIndexName(fieldId)}_loc`;
 	}
 
+	private mssqlFieldType(
+		field: Pick<CreateFieldInput, "type" | "indexed" | "unique">,
+	): ReturnType<typeof sql> {
+		const columnType = FIELD_TYPE_TO_COLUMN[field.type];
+		if (columnType === "INTEGER") return sql`integer`;
+		if (columnType === "REAL") return sql`real`;
+		if (columnType === "TEXT" && field.type !== "text" && (field.indexed || field.unique)) {
+			return sql`nvarchar(450)`;
+		}
+		return sql`nvarchar(max)`;
+	}
+
+	private async createIndexIfMissing(
+		conn: Kysely<Database>,
+		tableName: string,
+		index: { name: string; columns: string[]; unique?: boolean; where?: string },
+	): Promise<void> {
+		if (await indexExists(conn, index.name)) return;
+		let builder = conn.schema
+			.createIndex(index.name)
+			.on(tableName)
+			.columns(index.columns as never);
+		if (index.unique) builder = builder.unique();
+		if (index.where) builder = builder.where(sql.raw(index.where));
+		await builder.execute();
+	}
+
 	private async createFieldIndex(
 		collectionSlug: string,
 		fieldId: string,
@@ -2058,6 +2172,20 @@ export class SchemaRegistry {
 		const columnName = this.getColumnName(fieldSlug);
 		const indexName = this.getFieldIndexName(fieldId);
 		const localeIndexName = this.getLocaleFieldIndexName(fieldId);
+
+		if (isMssql(conn)) {
+			await this.createIndexIfMissing(conn, tableName, {
+				name: indexName,
+				columns: [columnName, "id"],
+				where: "deleted_at IS NULL",
+			});
+			await this.createIndexIfMissing(conn, tableName, {
+				name: localeIndexName,
+				columns: ["locale", columnName, "id"],
+				where: "deleted_at IS NULL",
+			});
+			return;
+		}
 
 		await sql`
 			CREATE INDEX IF NOT EXISTS ${sql.ref(indexName)}
@@ -2081,8 +2209,32 @@ export class SchemaRegistry {
 		`.execute(conn);
 	}
 
-	private async dropFieldIndex(fieldId: string, db?: Kysely<Database>): Promise<void> {
+	private async dropFieldIndex(
+		fieldId: string,
+		db?: Kysely<Database>,
+		collectionSlug?: string,
+	): Promise<void> {
 		const conn = db ?? this.db;
+		if (isMssql(conn)) {
+			if (!collectionSlug) {
+				const row = await conn
+					.selectFrom("_emdash_fields as field")
+					.innerJoin("_emdash_collections as collection", "collection.id", "field.collection_id")
+					.select("collection.slug")
+					.where("field.id", "=", fieldId)
+					.executeTakeFirst();
+				collectionSlug = row?.slug;
+			}
+			if (!collectionSlug) return;
+			const tableName = this.getTableName(collectionSlug);
+			for (const name of [this.getFieldIndexName(fieldId), this.getLocaleFieldIndexName(fieldId)]) {
+				await sql.raw(`
+					IF EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'${name.replaceAll("'", "''")}' AND object_id = OBJECT_ID(N'${tableName.replaceAll("'", "''")}'))
+					DROP INDEX ${sql.ref(name).compile(conn).sql} ON ${sql.ref(tableName).compile(conn).sql}
+				`).execute(conn);
+			}
+			return;
+		}
 		await sql`DROP INDEX IF EXISTS ${sql.ref(this.getFieldIndexName(fieldId))}`.execute(conn);
 		await sql`DROP INDEX IF EXISTS ${sql.ref(this.getLocaleFieldIndexName(fieldId))}`.execute(conn);
 	}
@@ -2094,13 +2246,34 @@ export class SchemaRegistry {
 		collectionSlug: string,
 		fieldSlug: string,
 		fieldType: FieldType,
-		options?: { required?: boolean; defaultValue?: unknown },
+		options?: { required?: boolean; defaultValue?: unknown; indexed?: boolean; unique?: boolean },
 		db?: Kysely<Database>,
 	): Promise<void> {
 		const conn = db ?? this.db;
 		const tableName = this.getTableName(collectionSlug);
 		const columnType = FIELD_TYPE_TO_COLUMN[fieldType];
 		const columnName = this.getColumnName(fieldSlug);
+
+		if (isMssql(conn)) {
+			const dataType = this.mssqlFieldType({
+				type: fieldType,
+				indexed: options?.indexed,
+				unique: options?.unique,
+			});
+			await conn.schema
+				.alterTable(tableName)
+				.addColumn(columnName, dataType, (column) => {
+					if (fieldType === "blocks") return column.notNull().defaultTo("[]");
+					if (!options?.required) return column;
+					const defaultValue =
+						options.defaultValue !== undefined
+							? this.formatDefaultValue(options.defaultValue, fieldType)
+							: this.getEmptyDefault(fieldType);
+					return column.notNull().defaultTo(sql.raw(defaultValue));
+				})
+				.execute();
+			return;
+		}
 
 		// Build ALTER TABLE statement
 		// Note: SQLite requires DEFAULT for NOT NULL columns in ALTER TABLE

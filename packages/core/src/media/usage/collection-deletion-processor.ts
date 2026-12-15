@@ -1,6 +1,6 @@
 import { sql, type Kysely, type RawBuilder, type Transaction, type Updateable } from "kysely";
 
-import { isPostgres, tableExists } from "../../database/dialect-helpers.js";
+import { isMssql, isPostgres, tableExists } from "../../database/dialect-helpers.js";
 import { withTransaction } from "../../database/transaction.js";
 import type { Database, MediaUsageCollectionDeletionTable } from "../../database/types.js";
 import {
@@ -369,7 +369,11 @@ function liveLeaseGuard(
 			WHERE deletion.collection_id = ${claim.collectionId}
 				AND deletion.state = 'leased'
 				AND deletion.lease_token = ${claim.leaseToken}
-				AND deletion.lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+				AND ${
+					isMssql(db)
+						? sql`deletion.lease_expires_at > convert(varchar(23), sysutcdatetime(), 126) + 'Z'`
+						: sql`deletion.lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`
+				}
 		)`;
 }
 

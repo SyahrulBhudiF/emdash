@@ -7,6 +7,7 @@ import {
 	migrationLockHeldMessage,
 } from "../migration-lock.js";
 import { MIGRATION_LOCK_BUSY_MESSAGE } from "../pg-migration-lock.js";
+import { isMssql } from "../dialect-helpers.js";
 import type { Database } from "../types.js";
 // Import migrations statically for bundling
 import * as m001 from "./001_initial.js";
@@ -111,6 +112,7 @@ import * as m100 from "./100_options_prefix_index.js";
 import * as m101 from "./101_verify_setup_owner_email.js";
 import * as m102 from "./102_comments_content_order_index.js";
 import { CONTENT_SIZED_MIGRATIONS } from "./content-sized.js";
+import { createMssqlBaselineSchema } from "./mssql-baseline.js";
 
 const MIGRATIONS: Readonly<Record<string, Migration>> = Object.freeze({
 	"001_initial": m001,
@@ -439,7 +441,8 @@ const MIGRATION_LOCK_WAIT_MAX_AGE_MS = 60_000;
  */
 const MIGRATION_TABLE_MISSING_PATTERN = new RegExp(
 	`(?:no such table:\\s*(?:[a-z][a-z0-9_]*\\.)?${escapeRegExp(MIGRATION_TABLE)}\\b` +
-		`|(?:relation|table)\\s+"?(?:[a-z][a-z0-9_]*\\.)?${escapeRegExp(MIGRATION_TABLE)}"?\\s+does(?:n't| not) exist\\b)`,
+		`|(?:relation|table)\\s+"?(?:[a-z][a-z0-9_]*\\.)?${escapeRegExp(MIGRATION_TABLE)}"?\\s+does(?:n't| not) exist\\b` +
+		`|Invalid object name '(?:[a-z][a-z0-9_]*\\.)?${escapeRegExp(MIGRATION_TABLE)}')`,
 	"i",
 );
 
@@ -484,7 +487,7 @@ export async function isLatestMigrationApplied(
 		: sql.ref(MIGRATION_TABLE);
 	try {
 		const result = await sql<{ ok: number }>`
-			SELECT 1 AS ok FROM ${table} WHERE name = ${LATEST_MIGRATION} LIMIT 1
+			SELECT 1 AS ok FROM ${table} WHERE name = ${LATEST_MIGRATION}
 		`.execute(db);
 		return result.rows.length > 0;
 	} catch (error) {
@@ -644,6 +647,10 @@ export async function runMigrations(
 		}
 	}
 
+	if (isMssql(db)) {
+		return runMssqlMigrations(db, options);
+	}
+
 	if (options?.contentRowLimit !== undefined) {
 		await assertWithinContentRowLimit(db, options.contentRowLimit, options);
 	}
@@ -691,6 +698,68 @@ export async function runMigrations(
 	}
 
 	return { applied };
+}
+
+async function runMssqlMigrations(
+	db: Kysely<Database>,
+	options?: MigrationOptions,
+): Promise<{ applied: string[] }> {
+	const lock = await sql<{ result: number }>`
+		DECLARE @result int;
+		EXEC @result = sp_getapplock
+			@Resource = N'emdash_migrations',
+			@LockMode = 'Exclusive',
+			@LockOwner = 'Session',
+			@LockTimeout = 10000;
+		SELECT @result AS result;
+	`.execute(db);
+	const lockResult = Number(lock.rows[0]?.result ?? -999);
+	if (lockResult < 0) {
+		throw new MigrationFailedError("SQL Server migration lock is busy");
+	}
+	try {
+		const status = await getExactMigrationStatus(db, options);
+		if (status.pending.length === 0) {
+			return { applied: [] };
+		}
+		if (status.knownApplied.length > 0) {
+			throw new MigrationFailedError(
+				"SQL Server has a partial EmDash migration state; restore a consistent database before upgrading",
+			);
+		}
+		await db.transaction().execute(async (trx) => {
+			await sql.raw(`
+				IF OBJECT_ID(N'[_emdash_migrations]', N'U') IS NULL
+				CREATE TABLE [_emdash_migrations] (
+					[name] nvarchar(255) NOT NULL PRIMARY KEY,
+					[timestamp] varchar(34) NOT NULL
+				)
+			`).execute(trx);
+			await sql.raw(`
+				IF OBJECT_ID(N'[_emdash_migrations_lock]', N'U') IS NULL
+				CREATE TABLE [_emdash_migrations_lock] (
+					[id] nvarchar(255) NOT NULL PRIMARY KEY,
+					[is_locked] int NOT NULL DEFAULT 0
+				);
+				IF NOT EXISTS (SELECT 1 FROM [_emdash_migrations_lock] WHERE [id] = 'migration_lock')
+				INSERT INTO [_emdash_migrations_lock] ([id], [is_locked]) VALUES ('migration_lock', 0);
+			`).execute(trx);
+			await createMssqlBaselineSchema(trx);
+			const timestamp = new Date().toISOString();
+			const values = sql.join(
+				MIGRATION_NAMES.map((name) => sql`(${name}, ${timestamp})`),
+				sql`, `,
+			);
+			await sql`INSERT INTO [_emdash_migrations] ([name], [timestamp]) VALUES ${values}`.execute(
+				trx,
+			);
+		});
+		return { applied: [...MIGRATION_NAMES] };
+	} finally {
+		await sql`EXEC sp_releaseapplock @Resource = N'emdash_migrations', @LockOwner = 'Session'`
+			.execute(db)
+			.catch(() => {});
+	}
 }
 
 /**

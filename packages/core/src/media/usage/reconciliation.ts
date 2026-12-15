@@ -1,7 +1,7 @@
 import { sql, type Kysely, type RawBuilder, type Selectable } from "kysely";
 import { ulid } from "ulidx";
 
-import { isPostgres } from "../../database/dialect-helpers.js";
+import { isMssql, isPostgres } from "../../database/dialect-helpers.js";
 import { jsonTextValues } from "../../database/json-recordset.js";
 import type { Database, MediaUsageReconciliationTable } from "../../database/types.js";
 import { validateIdentifier } from "../../database/validate.js";
@@ -1182,6 +1182,9 @@ function manualRepairOwnerExpired(db: Kysely<Database>): RawBuilder<boolean> {
 
 function liveLease(db: Kysely<Database>, column = "lease_expires_at"): RawBuilder<boolean> {
 	const expiry = sql.ref(column);
+	if (isMssql(db)) {
+		return sql<boolean>`${expiry} > convert(varchar(23), sysutcdatetime(), 126) + 'Z'`;
+	}
 	return isPostgres(db)
 		? sql<boolean>`${expiry} > to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
 		: sql<boolean>`${expiry} > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
@@ -1189,12 +1192,18 @@ function liveLease(db: Kysely<Database>, column = "lease_expires_at"): RawBuilde
 
 function timestampIsDue(db: Kysely<Database>, column: string): RawBuilder<boolean> {
 	const value = sql.ref(column);
+	if (isMssql(db)) {
+		return sql<boolean>`${value} <= convert(varchar(23), sysutcdatetime(), 126) + 'Z'`;
+	}
 	return isPostgres(db)
 		? sql<boolean>`${value} <= to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
 		: sql<boolean>`${value} <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
 }
 
 function timestampOffset(db: Kysely<Database>, offsetSeconds: number): RawBuilder<string> {
+	if (isMssql(db)) {
+		return sql<string>`convert(varchar(23), dateadd(second, ${offsetSeconds}, sysutcdatetime()), 126) + 'Z'`;
+	}
 	if (isPostgres(db)) {
 		return sql<string>`to_char(
 			(clock_timestamp() AT TIME ZONE 'UTC') + (${offsetSeconds} * INTERVAL '1 second'),

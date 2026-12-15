@@ -20,6 +20,7 @@ import { sql } from "kysely";
 
 import { BylineRepository } from "../database/repositories/byline.js";
 import type { BylineSummary, ContentBylineCredit } from "../database/repositories/types.js";
+import { isMssql } from "../database/dialect-helpers.js";
 import { validateIdentifier } from "../database/validate.js";
 import { resolveLocaleChain } from "../i18n/resolve.js";
 import { getDb } from "../loader.js";
@@ -248,14 +249,22 @@ async function getEntryContext(
 	validateIdentifier(collection, "collection");
 	const tableName = `ec_${collection}`;
 
-	const result = await sql<{
-		author_id: string | null;
-		primary_byline_id: string | null;
-	}>`
-		SELECT author_id, primary_byline_id FROM ${sql.ref(tableName)}
-		WHERE id = ${entryId}
-		LIMIT 1
-	`.execute(db);
+	const result = isMssql(db)
+		? await sql<{
+				author_id: string | null;
+				primary_byline_id: string | null;
+			}>`
+				SELECT TOP 1 author_id, primary_byline_id FROM ${sql.ref(tableName)}
+				WHERE id = ${entryId}
+			`.execute(db)
+		: await sql<{
+				author_id: string | null;
+				primary_byline_id: string | null;
+			}>`
+				SELECT author_id, primary_byline_id FROM ${sql.ref(tableName)}
+				WHERE id = ${entryId}
+				LIMIT 1
+			`.execute(db);
 
 	const row = result.rows[0];
 	return {

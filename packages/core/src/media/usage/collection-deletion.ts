@@ -2,7 +2,7 @@ import { sql, type Kysely, type RawBuilder, type Selectable, type Transaction } 
 import { ulid } from "ulidx";
 
 import { deleteSharedCollectionRecords } from "../../database/collection-cleanup.js";
-import { isPostgres } from "../../database/dialect-helpers.js";
+import { isMssql, isPostgres } from "../../database/dialect-helpers.js";
 import {
 	decodeCursor,
 	encodeCursor,
@@ -756,6 +756,9 @@ function assertGuardInput(input: CollectionDeletionGuardInput): void {
 
 function liveLease(db: Kysely<Database>, column = "lease_expires_at"): RawBuilder<boolean> {
 	const leaseExpiresAt = sql.ref(column);
+	if (isMssql(db)) {
+		return sql<boolean>`${leaseExpiresAt} > convert(varchar(23), sysutcdatetime(), 126) + 'Z'`;
+	}
 	return isPostgres(db)
 		? sql<boolean>`${leaseExpiresAt}::timestamptz > clock_timestamp()`
 		: sql<boolean>`${leaseExpiresAt} > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
@@ -765,6 +768,9 @@ function timestampIsDue(
 	db: Kysely<Database>,
 	column: "next_attempt_at" | "lease_expires_at",
 ): RawBuilder<boolean> {
+	if (isMssql(db)) {
+		return sql<boolean>`${sql.ref(column)} <= convert(varchar(23), sysutcdatetime(), 126) + 'Z'`;
+	}
 	return isPostgres(db)
 		? sql<boolean>`${sql.ref(column)} <= to_char(
 			statement_timestamp() AT TIME ZONE 'UTC',
@@ -774,6 +780,9 @@ function timestampIsDue(
 }
 
 function timestampOffset(db: Kysely<Database>, offsetSeconds: number): RawBuilder<string> {
+	if (isMssql(db)) {
+		return sql<string>`convert(varchar(23), dateadd(second, ${offsetSeconds}, sysutcdatetime()), 126) + 'Z'`;
+	}
 	if (isPostgres(db)) {
 		return sql<string>`to_char(
 			(clock_timestamp() AT TIME ZONE 'UTC') + (${offsetSeconds} * INTERVAL '1 second'),

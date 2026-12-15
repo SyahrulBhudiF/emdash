@@ -3,6 +3,7 @@ import { ulid } from "ulidx";
 
 import { getLocaleCandidates, getLocaleChainRank, getLocaleRank } from "../../i18n/config.js";
 import { localeMatches, localeOrder } from "../../i18n/query.js";
+import { isMssql } from "../dialect-helpers.js";
 import {
 	invalidateTaxonomyAssignmentsObjectCache,
 	invalidateTaxonomyObjectCache,
@@ -999,12 +1000,18 @@ export class TaxonomyRepository {
 	): Promise<string | null> {
 		validateIdentifier(collection, "collection type");
 		const tableName = `ec_${collection}`;
-		const result = await sql<{ translation_group: string }>`
-			SELECT translation_group
-			FROM ${sql.ref(tableName)}
-			WHERE id = ${entryIdOrGroup} OR translation_group = ${entryIdOrGroup}
-			LIMIT 1
-		`.execute(this.db);
+		const result = isMssql(this.db)
+			? await sql<{ translation_group: string }>`
+					SELECT TOP 1 translation_group
+					FROM ${sql.ref(tableName)}
+					WHERE id = ${entryIdOrGroup} OR translation_group = ${entryIdOrGroup}
+				`.execute(this.db)
+			: await sql<{ translation_group: string }>`
+					SELECT translation_group
+					FROM ${sql.ref(tableName)}
+					WHERE id = ${entryIdOrGroup} OR translation_group = ${entryIdOrGroup}
+					LIMIT 1
+				`.execute(this.db);
 		return result.rows[0]?.translation_group ?? null;
 	}
 

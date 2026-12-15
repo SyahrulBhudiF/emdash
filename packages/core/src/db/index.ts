@@ -19,13 +19,14 @@
  * ```
  */
 
-export { sqlite, libsql, postgres } from "./adapters.js";
+export { sqlite, libsql, postgres, mssql } from "./adapters.js";
 export type {
 	DatabaseDescriptor,
 	DatabaseDialectType,
 	SqliteConfig,
 	LibsqlConfig,
 	PostgresConfig,
+	MssqlConfig,
 	CollectionDeletionGuardInput,
 	CollectionDeletionGuardResult,
 	ExecuteCollectionDeletionGuard,

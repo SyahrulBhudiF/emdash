@@ -21,7 +21,12 @@ import { chunks, SQL_BATCH_SIZE } from "../../utils/chunks.js";
 import { isMissingTableError } from "../../utils/db-errors.js";
 import { slugify } from "../../utils/slugify.js";
 import { ContentDatetimeNormalizer, type DatetimeContextCache } from "../content-datetime.js";
-import { executeAtomicBatchIfSupported, isPostgres, textPosition } from "../dialect-helpers.js";
+import {
+	executeAtomicBatchIfSupported,
+	isMssql,
+	isPostgres,
+	textPosition,
+} from "../dialect-helpers.js";
 import { withTransaction } from "../transaction.js";
 import type { Database } from "../types.js";
 import { validateIdentifier } from "../validate.js";
@@ -483,18 +488,30 @@ export class ContentRepository {
 		if (!slug || !locale || getLocaleCandidates(locale).length <= 1) return;
 
 		const tableName = getTableName(type);
-		const result = await sql<{ id: string }>`
-			SELECT id FROM ${sql.ref(tableName)}
-			WHERE slug = ${slug}
-			AND ${localeMatches("locale", locale)}
-			${
-				excludeId === undefined
-					? sql``
-					: sql`AND id <> ${excludeId}
-				AND coalesce((SELECT existing_row.slug FROM ${sql.ref(tableName)} AS existing_row WHERE existing_row.id = ${excludeId}), '') <> ${slug}`
-			}
-			LIMIT 1
-		`.execute(this.db);
+		const result = await (isMssql(this.db)
+			? sql<{ id: string }>`
+					SELECT TOP 1 id FROM ${sql.ref(tableName)}
+					WHERE slug = ${slug}
+					AND ${localeMatches("locale", locale)}
+					${
+						excludeId === undefined
+							? sql``
+							: sql`AND id <> ${excludeId}
+						AND coalesce((SELECT existing_row.slug FROM ${sql.ref(tableName)} AS existing_row WHERE existing_row.id = ${excludeId}), '') <> ${slug}`
+					}
+				`.execute(this.db)
+			: sql<{ id: string }>`
+					SELECT id FROM ${sql.ref(tableName)}
+					WHERE slug = ${slug}
+					AND ${localeMatches("locale", locale)}
+					${
+						excludeId === undefined
+							? sql``
+							: sql`AND id <> ${excludeId}
+						AND coalesce((SELECT existing_row.slug FROM ${sql.ref(tableName)} AS existing_row WHERE existing_row.id = ${excludeId}), '') <> ${slug}`
+					}
+					LIMIT 1
+				`.execute(this.db));
 		if (result.rows.length > 0) throw new ContentSlugConflictError();
 	}
 
@@ -533,14 +550,22 @@ export class ContentRepository {
 
 		const tableName = getTableName(type);
 		if (translationOf && getLocaleCandidates(locale ?? "en").length > 1) {
-			const existing = await sql<{ id: string }>`
-				SELECT sibling.id FROM ${sql.ref(tableName)} AS sibling
-				INNER JOIN ${sql.ref(tableName)} AS source
-					ON coalesce(source.translation_group, source.id) = sibling.translation_group
-				WHERE source.id = ${translationOf} AND source.deleted_at IS NULL
-					AND sibling.deleted_at IS NULL AND ${localeMatches("sibling.locale", locale ?? "en")}
-				LIMIT 1
-			`.execute(this.db);
+			const existing = await (isMssql(this.db)
+				? sql<{ id: string }>`
+						SELECT TOP 1 sibling.id FROM ${sql.ref(tableName)} AS sibling
+						INNER JOIN ${sql.ref(tableName)} AS source
+							ON coalesce(source.translation_group, source.id) = sibling.translation_group
+						WHERE source.id = ${translationOf} AND source.deleted_at IS NULL
+							AND sibling.deleted_at IS NULL AND ${localeMatches("sibling.locale", locale ?? "en")}
+					`.execute(this.db)
+				: sql<{ id: string }>`
+						SELECT sibling.id FROM ${sql.ref(tableName)} AS sibling
+						INNER JOIN ${sql.ref(tableName)} AS source
+							ON coalesce(source.translation_group, source.id) = sibling.translation_group
+						WHERE source.id = ${translationOf} AND source.deleted_at IS NULL
+							AND sibling.deleted_at IS NULL AND ${localeMatches("sibling.locale", locale ?? "en")}
+						LIMIT 1
+					`.execute(this.db));
 			if (existing.rows.length > 0) {
 				throw new ContentMutationConflictError(
 					`Translation already exists in locale "${locale ?? "en"}" for this content item`,
@@ -654,17 +679,28 @@ export class ContentRepository {
 
 		// Check if the base slug is available
 		const existing = locale
-			? await sql<{ slug: string }>`
-					SELECT slug FROM ${sql.ref(tableName)}
-					WHERE slug = ${baseSlug}
-					AND ${localeMatches("locale", locale)}
-					LIMIT 1
-				`.execute(this.db)
-			: await sql<{ slug: string }>`
-					SELECT slug FROM ${sql.ref(tableName)}
-					WHERE slug = ${baseSlug}
-					LIMIT 1
-				`.execute(this.db);
+			? await (isMssql(this.db)
+				? sql<{ slug: string }>`
+						SELECT TOP 1 slug FROM ${sql.ref(tableName)}
+						WHERE slug = ${baseSlug}
+						AND ${localeMatches("locale", locale)}
+					`.execute(this.db)
+				: sql<{ slug: string }>`
+						SELECT slug FROM ${sql.ref(tableName)}
+						WHERE slug = ${baseSlug}
+						AND ${localeMatches("locale", locale)}
+						LIMIT 1
+					`.execute(this.db))
+			: await (isMssql(this.db)
+				? sql<{ slug: string }>`
+						SELECT TOP 1 slug FROM ${sql.ref(tableName)}
+						WHERE slug = ${baseSlug}
+					`.execute(this.db)
+				: sql<{ slug: string }>`
+						SELECT slug FROM ${sql.ref(tableName)}
+						WHERE slug = ${baseSlug}
+						LIMIT 1
+					`.execute(this.db));
 
 		if (existing.rows.length === 0) {
 			return baseSlug;
@@ -673,14 +709,24 @@ export class ContentRepository {
 		// D1 caps LIKE patterns at 50 bytes; compare the literal prefix instead.
 		const prefix = `${baseSlug}-`;
 		const candidates = locale
-			? await sql<{ slug: string }>`
-					SELECT slug FROM ${sql.ref(tableName)}
-					WHERE (slug = ${baseSlug} OR substr(slug, 1, length(${prefix})) = ${prefix})
-					AND ${localeMatches("locale", locale)}
-				`.execute(this.db)
+			? await (isMssql(this.db)
+				? sql<{ slug: string }>`
+						SELECT slug FROM ${sql.ref(tableName)}
+						WHERE (slug = ${baseSlug} OR SUBSTRING(slug, 1, LEN(${prefix})) = ${prefix})
+						AND ${localeMatches("locale", locale)}
+					`.execute(this.db)
+				: sql<{ slug: string }>`
+						SELECT slug FROM ${sql.ref(tableName)}
+						WHERE (slug = ${baseSlug} OR substr(slug, 1, length(${prefix})) = ${prefix})
+						AND ${localeMatches("locale", locale)}
+					`.execute(this.db))
 			: await sql<{ slug: string }>`
 					SELECT slug FROM ${sql.ref(tableName)}
-					WHERE slug = ${baseSlug} OR substr(slug, 1, length(${prefix})) = ${prefix}
+					WHERE slug = ${baseSlug} OR ${
+						isMssql(this.db)
+							? sql`SUBSTRING(slug, 1, LEN(${prefix})) = ${prefix}`
+							: sql`substr(slug, 1, length(${prefix})) = ${prefix}`
+					}
 				`.execute(this.db);
 
 		// Find the highest numeric suffix in use
@@ -927,13 +973,20 @@ export class ContentRepository {
 					AND deleted_at IS NULL
 					ORDER BY ${localeOrder("locale", locale)}, id ASC
 				`.execute(this.db)
-			: await sql<Record<string, unknown>>`
-					SELECT * FROM ${sql.ref(tableName)}
-					WHERE slug = ${slug}
-					AND deleted_at IS NULL
-					ORDER BY ${defaultLocaleFirst("locale")}, locale ASC, id ASC
-					LIMIT 1
-				`.execute(this.db);
+			: await (isMssql(this.db)
+				? sql<Record<string, unknown>>`
+						SELECT TOP 1 * FROM ${sql.ref(tableName)}
+						WHERE slug = ${slug}
+						AND deleted_at IS NULL
+						ORDER BY ${defaultLocaleFirst("locale")}, locale ASC, id ASC
+					`.execute(this.db)
+				: sql<Record<string, unknown>>`
+						SELECT * FROM ${sql.ref(tableName)}
+						WHERE slug = ${slug}
+						AND deleted_at IS NULL
+						ORDER BY ${defaultLocaleFirst("locale")}, locale ASC, id ASC
+						LIMIT 1
+					`.execute(this.db));
 
 		const row = result.rows[0];
 		if (!row) {
@@ -975,13 +1028,20 @@ export class ContentRepository {
 					AND ${localeMatches("locale", locale)}
 					ORDER BY ${localeOrder("locale", locale)}, id ASC
 				`.execute(this.db)
-			: await sql<Record<string, unknown>>`
-					SELECT * FROM ${sql.ref(tableName)}
-					WHERE slug = ${slug}
-					ORDER BY CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END,
-						${defaultLocaleFirst("locale")}, locale ASC, id ASC
-					LIMIT 1
-				`.execute(this.db);
+			: await (isMssql(this.db)
+				? sql<Record<string, unknown>>`
+						SELECT TOP 1 * FROM ${sql.ref(tableName)}
+						WHERE slug = ${slug}
+						ORDER BY CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END,
+							${defaultLocaleFirst("locale")}, locale ASC, id ASC
+					`.execute(this.db)
+				: sql<Record<string, unknown>>`
+						SELECT * FROM ${sql.ref(tableName)}
+						WHERE slug = ${slug}
+						ORDER BY CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END,
+							${defaultLocaleFirst("locale")}, locale ASC, id ASC
+						LIMIT 1
+					`.execute(this.db));
 
 		const row = result.rows[0];
 		if (!row) {
@@ -1314,24 +1374,44 @@ export class ContentRepository {
 		);
 
 		const buildQueries = () => {
-			const audit = sql`
-				INSERT INTO revisions (id, collection, entry_id, data, author_id)
-				VALUES (${revisionId}, ${type}, ${id}, ${JSON.stringify(normalizedSnapshot)}, ${authorId})
-				RETURNING id
-			`;
-			const update = sql`
-				UPDATE ${sql.ref(tableName)}
-				SET ${sql.join(assignments, sql`, `)}
-				WHERE id = ${id}
-				AND deleted_at IS NULL
-				AND version = ${existing.version}
-				AND updated_at = ${existing.updatedAt}
-				AND status = ${existing.status}
-				AND ${nullableColumnMatch("live_revision_id", existing.liveRevisionId)}
-				AND ${nullableColumnMatch("draft_revision_id", existing.draftRevisionId)}
-				AND ${nullableColumnMatch("scheduled_at", existing.scheduledAt)}
-				RETURNING id
-			`;
+			const audit = isMssql(this.db)
+				? sql`
+						INSERT INTO revisions (id, collection, entry_id, data, author_id)
+						OUTPUT inserted.id
+						VALUES (${revisionId}, ${type}, ${id}, ${JSON.stringify(normalizedSnapshot)}, ${authorId})
+					`
+				: sql`
+						INSERT INTO revisions (id, collection, entry_id, data, author_id)
+						VALUES (${revisionId}, ${type}, ${id}, ${JSON.stringify(normalizedSnapshot)}, ${authorId})
+						RETURNING id
+					`;
+			const update = isMssql(this.db)
+				? sql`
+						UPDATE ${sql.ref(tableName)}
+						SET ${sql.join(assignments, sql`, `)}
+						OUTPUT inserted.id
+						WHERE id = ${id}
+						AND deleted_at IS NULL
+						AND version = ${existing.version}
+						AND updated_at = ${existing.updatedAt}
+						AND status = ${existing.status}
+						AND ${nullableColumnMatch("live_revision_id", existing.liveRevisionId)}
+						AND ${nullableColumnMatch("draft_revision_id", existing.draftRevisionId)}
+						AND ${nullableColumnMatch("scheduled_at", existing.scheduledAt)}
+					`
+				: sql`
+						UPDATE ${sql.ref(tableName)}
+						SET ${sql.join(assignments, sql`, `)}
+						WHERE id = ${id}
+						AND deleted_at IS NULL
+						AND version = ${existing.version}
+						AND updated_at = ${existing.updatedAt}
+						AND status = ${existing.status}
+						AND ${nullableColumnMatch("live_revision_id", existing.liveRevisionId)}
+						AND ${nullableColumnMatch("draft_revision_id", existing.draftRevisionId)}
+						AND ${nullableColumnMatch("scheduled_at", existing.scheduledAt)}
+						RETURNING id
+					`;
 			const removeUnappliedAudit = sql`
 				DELETE FROM revisions
 				WHERE id = ${revisionId}
@@ -1342,14 +1422,23 @@ export class ContentRepository {
 					AND version = ${existing.version + 1}
 				)
 			`;
-			const releaseMarker = sql`
-				UPDATE ${sql.ref(tableName)}
-				SET draft_revision_id = ${existing.draftRevisionId}
-				WHERE id = ${id}
-				AND draft_revision_id = ${revisionId}
-				AND version = ${existing.version + 1}
-				RETURNING id
-			`;
+			const releaseMarker = isMssql(this.db)
+				? sql`
+						UPDATE ${sql.ref(tableName)}
+						SET draft_revision_id = ${existing.draftRevisionId}
+						OUTPUT inserted.id
+						WHERE id = ${id}
+						AND draft_revision_id = ${revisionId}
+						AND version = ${existing.version + 1}
+					`
+				: sql`
+						UPDATE ${sql.ref(tableName)}
+						SET draft_revision_id = ${existing.draftRevisionId}
+						WHERE id = ${id}
+						AND draft_revision_id = ${revisionId}
+						AND version = ${existing.version + 1}
+						RETURNING id
+					`;
 			return [audit, update, removeUnappliedAudit, releaseMarker] as const;
 		};
 
@@ -1400,25 +1489,46 @@ export class ContentRepository {
 		const normalizedSnapshot = await this.datetimes.normalizeData(type, revisionData);
 		const revisionId = createRevisionId();
 		const buildQueries = () => {
-			const audit = sql`
-				INSERT INTO revisions (id, collection, entry_id, data, author_id)
-				VALUES (${revisionId}, ${type}, ${id}, ${JSON.stringify(normalizedSnapshot)}, ${authorId})
-				RETURNING id
-			`;
-			const stage = sql`
-				UPDATE ${sql.ref(tableName)}
-				SET draft_revision_id = ${revisionId},
-					version = version + 1
-				WHERE id = ${id}
-				AND deleted_at IS NULL
-				AND version = ${existing.version}
-				AND updated_at = ${existing.updatedAt}
-				AND status = ${existing.status}
-				AND ${nullableColumnMatch("live_revision_id", existing.liveRevisionId)}
-				AND ${nullableColumnMatch("draft_revision_id", existing.draftRevisionId)}
-				AND ${nullableColumnMatch("scheduled_at", existing.scheduledAt)}
-				RETURNING id
-			`;
+			const audit = isMssql(this.db)
+				? sql`
+						INSERT INTO revisions (id, collection, entry_id, data, author_id)
+						OUTPUT inserted.id
+						VALUES (${revisionId}, ${type}, ${id}, ${JSON.stringify(normalizedSnapshot)}, ${authorId})
+					`
+				: sql`
+						INSERT INTO revisions (id, collection, entry_id, data, author_id)
+						VALUES (${revisionId}, ${type}, ${id}, ${JSON.stringify(normalizedSnapshot)}, ${authorId})
+						RETURNING id
+					`;
+			const stage = isMssql(this.db)
+				? sql`
+						UPDATE ${sql.ref(tableName)}
+						SET draft_revision_id = ${revisionId},
+							version = version + 1
+						OUTPUT inserted.id
+						WHERE id = ${id}
+						AND deleted_at IS NULL
+						AND version = ${existing.version}
+						AND updated_at = ${existing.updatedAt}
+						AND status = ${existing.status}
+						AND ${nullableColumnMatch("live_revision_id", existing.liveRevisionId)}
+						AND ${nullableColumnMatch("draft_revision_id", existing.draftRevisionId)}
+						AND ${nullableColumnMatch("scheduled_at", existing.scheduledAt)}
+					`
+				: sql`
+						UPDATE ${sql.ref(tableName)}
+						SET draft_revision_id = ${revisionId},
+							version = version + 1
+						WHERE id = ${id}
+						AND deleted_at IS NULL
+						AND version = ${existing.version}
+						AND updated_at = ${existing.updatedAt}
+						AND status = ${existing.status}
+						AND ${nullableColumnMatch("live_revision_id", existing.liveRevisionId)}
+						AND ${nullableColumnMatch("draft_revision_id", existing.draftRevisionId)}
+						AND ${nullableColumnMatch("scheduled_at", existing.scheduledAt)}
+						RETURNING id
+					`;
 			const removeUnstagedAudit = sql`
 				DELETE FROM revisions
 				WHERE id = ${revisionId}
@@ -1883,20 +1993,35 @@ export class ContentRepository {
 		assertRevisionPrecondition(existing, expectedRevision);
 		const now = new Date().toISOString();
 
-		const result = await sql<Record<string, unknown>>`
-			UPDATE ${sql.ref(tableName)}
-			SET deleted_at = NULL,
-				live_revision_id = NULL,
-				status = 'draft',
-				scheduled_at = NULL,
-				updated_at = ${now},
-				version = ${existing.version + 1}
-			WHERE id = ${existing.id}
-			AND deleted_at IS NOT NULL
-			AND version = ${existing.version}
-			AND updated_at = ${existing.updatedAt}
-			RETURNING *
-		`.execute(this.db);
+		const result = await (isMssql(this.db)
+			? sql<Record<string, unknown>>`
+					UPDATE ${sql.ref(tableName)}
+					SET deleted_at = NULL,
+						live_revision_id = NULL,
+						status = 'draft',
+						scheduled_at = NULL,
+						updated_at = ${now},
+						version = ${existing.version + 1}
+					OUTPUT inserted.*
+					WHERE id = ${existing.id}
+					AND deleted_at IS NOT NULL
+					AND version = ${existing.version}
+					AND updated_at = ${existing.updatedAt}
+				`.execute(this.db)
+			: sql<Record<string, unknown>>`
+					UPDATE ${sql.ref(tableName)}
+					SET deleted_at = NULL,
+						live_revision_id = NULL,
+						status = 'draft',
+						scheduled_at = NULL,
+						updated_at = ${now},
+						version = ${existing.version + 1}
+					WHERE id = ${existing.id}
+					AND deleted_at IS NOT NULL
+					AND version = ${existing.version}
+					AND updated_at = ${existing.updatedAt}
+					RETURNING *
+				`.execute(this.db));
 
 		const restored = result.rows[0];
 		if (!restored) throw new ContentMutationConflictError("Content changed while restoring");
@@ -2477,7 +2602,9 @@ export class ContentRepository {
 		// row (manual flows, tests) keep the original behaviour.
 		const limitClause =
 			typeof limit === "number" && Number.isInteger(limit) && limit > 0
-				? sql`LIMIT ${limit}`
+				? isMssql(this.db)
+					? sql`OFFSET 0 ROWS FETCH NEXT ${limit} ROWS ONLY`
+					: sql`LIMIT ${limit}`
 				: sql``;
 		const afterClause = after
 			? sql`AND (scheduled_at > ${after.scheduledAt} OR (scheduled_at = ${after.scheduledAt} AND id > ${after.id}))`
@@ -2557,12 +2684,18 @@ export class ContentRepository {
 		// has to leave that row out of the answer.
 		const exclusion = options.excludeId ? sql`AND id != ${options.excludeId}` : sql``;
 
-		const result = await sql<Record<string, unknown>>`
-			SELECT id FROM ${sql.ref(tableName)}
-			WHERE translation_group = ${translationGroup}
-			${exclusion}
-			LIMIT 1
-		`.execute(this.db);
+		const result = await (isMssql(this.db)
+			? sql<Record<string, unknown>>`
+					SELECT TOP 1 id FROM ${sql.ref(tableName)}
+					WHERE translation_group = ${translationGroup}
+					${exclusion}
+				`.execute(this.db)
+			: sql<Record<string, unknown>>`
+					SELECT id FROM ${sql.ref(tableName)}
+					WHERE translation_group = ${translationGroup}
+					${exclusion}
+					LIMIT 1
+				`.execute(this.db));
 
 		return result.rows.length > 0;
 	}
@@ -3120,24 +3253,43 @@ export class ContentRepository {
 			expected.updatedAt === undefined
 				? sql``
 				: sql`AND ${nullableColumnMatch("updated_at", expected.updatedAt)}`;
-		const result = await sql<{ version: number; updated_at: string }>`
-			UPDATE ${sql.ref(tableName)}
-			SET draft_revision_id = ${revisionId},
-				version = version + 1
-			WHERE id = ${id}
-			AND deleted_at IS NULL
-			AND version = ${expected.version}
-			${updatedAtMatch}
-			AND ${nullableColumnMatch("live_revision_id", expected.liveRevisionId)}
-			AND ${nullableColumnMatch("draft_revision_id", expected.draftRevisionId)}
-			AND EXISTS (
-				SELECT 1 FROM revisions
-				WHERE revisions.id = ${revisionId}
-				AND revisions.collection = ${type}
-				AND revisions.entry_id = ${id}
-			)
-			RETURNING version, updated_at
-		`.execute(this.db);
+		const result = await (isMssql(this.db)
+			? sql<{ version: number; updated_at: string }>`
+					UPDATE ${sql.ref(tableName)}
+					SET draft_revision_id = ${revisionId},
+						version = version + 1
+					OUTPUT inserted.version, inserted.updated_at
+					WHERE id = ${id}
+					AND deleted_at IS NULL
+					AND version = ${expected.version}
+					${updatedAtMatch}
+					AND ${nullableColumnMatch("live_revision_id", expected.liveRevisionId)}
+					AND ${nullableColumnMatch("draft_revision_id", expected.draftRevisionId)}
+					AND EXISTS (
+						SELECT 1 FROM revisions
+						WHERE revisions.id = ${revisionId}
+						AND revisions.collection = ${type}
+						AND revisions.entry_id = ${id}
+					)
+				`.execute(this.db)
+			: sql<{ version: number; updated_at: string }>`
+					UPDATE ${sql.ref(tableName)}
+					SET draft_revision_id = ${revisionId},
+						version = version + 1
+					WHERE id = ${id}
+					AND deleted_at IS NULL
+					AND version = ${expected.version}
+					${updatedAtMatch}
+					AND ${nullableColumnMatch("live_revision_id", expected.liveRevisionId)}
+					AND ${nullableColumnMatch("draft_revision_id", expected.draftRevisionId)}
+					AND EXISTS (
+						SELECT 1 FROM revisions
+						WHERE revisions.id = ${revisionId}
+						AND revisions.collection = ${type}
+						AND revisions.entry_id = ${id}
+					)
+					RETURNING version, updated_at
+				`.execute(this.db));
 		const row = result.rows[0];
 		if (!row) return null;
 		notifyRoom({ collection: type, id });
@@ -3155,19 +3307,33 @@ export class ContentRepository {
 		expected: Pick<ContentItem, "version" | "updatedAt">,
 	): Promise<boolean> {
 		const tableName = getTableName(type);
-		const result = await sql<{ id: string }>`
-			UPDATE revisions
-			SET kind = NULL
-			WHERE kind = 'autosave'
-			AND id = (
-				SELECT draft_revision_id FROM ${sql.ref(tableName)}
-				WHERE id = ${id}
-				AND deleted_at IS NULL
-				AND version = ${expected.version}
-				AND updated_at = ${expected.updatedAt}
-			)
-			RETURNING id
-		`.execute(this.db);
+		const result = await (isMssql(this.db)
+			? sql<{ id: string }>`
+					UPDATE revisions
+					SET kind = NULL
+					OUTPUT inserted.id
+					WHERE kind = 'autosave'
+					AND id = (
+						SELECT draft_revision_id FROM ${sql.ref(tableName)}
+						WHERE id = ${id}
+						AND deleted_at IS NULL
+						AND version = ${expected.version}
+						AND updated_at = ${expected.updatedAt}
+					)
+				`.execute(this.db)
+			: sql<{ id: string }>`
+					UPDATE revisions
+					SET kind = NULL
+					WHERE kind = 'autosave'
+					AND id = (
+						SELECT draft_revision_id FROM ${sql.ref(tableName)}
+						WHERE id = ${id}
+						AND deleted_at IS NULL
+						AND version = ${expected.version}
+						AND updated_at = ${expected.updatedAt}
+					)
+					RETURNING id
+				`.execute(this.db));
 		return result.rows.length > 0;
 	}
 

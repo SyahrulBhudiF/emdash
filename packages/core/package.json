@@ -134,9 +134,17 @@
       "types": "./dist/db/postgres.d.mts",
       "default": "./dist/db/postgres.mjs"
     },
+    "./db/mssql": {
+      "types": "./dist/db/mssql.d.mts",
+      "default": "./dist/db/mssql.mjs"
+    },
     "./internal/db/postgres-migrations": {
       "types": "./dist/db/postgres-migrations.d.mts",
       "default": "./dist/db/postgres-migrations.mjs"
+    },
+    "./internal/db/mssql-migrations": {
+      "types": "./dist/db/mssql-migrations.d.mts",
+      "default": "./dist/db/mssql-migrations.mjs"
     },
     "./migrations": {
       "types": "./dist/migrations/index.d.mts",
@@ -403,6 +411,8 @@
   },
   "optionalDependencies": {
     "@libsql/kysely-libsql": "^0.4.0",
+    "tarn": "^3.1.2",
+    "tedious": "^20.4.4",
     "pg": "^8.0.0"
   },
   "peerDependencies": {

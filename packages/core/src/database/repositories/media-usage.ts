@@ -22,7 +22,7 @@ import {
 } from "../../media/usage/types.js";
 import { getRequestContext } from "../../request-context.js";
 import { chunks, SQL_BATCH_SIZE } from "../../utils/chunks.js";
-import { isPostgres } from "../dialect-helpers.js";
+import { isMssql, isPostgres } from "../dialect-helpers.js";
 import { jsonTextValues } from "../json-recordset.js";
 import { withTransaction } from "../transaction.js";
 import type {
@@ -2721,6 +2721,9 @@ export class MediaUsageRepository {
 	}
 
 	private sortableUtcTimestamp(): RawBuilder<string> {
+		if (isMssql(this.db)) {
+			return sql<string>`convert(varchar(23), sysutcdatetime(), 126) + 'Z'`;
+		}
 		return isPostgres(this.db)
 			? sql<string>`to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
 			: sql<string>`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
@@ -3021,6 +3024,9 @@ export class MediaUsageRepository {
 
 	private cleanupLeaseExpiryIsInFuture(column: string) {
 		const leaseExpiresAt = sql.ref(column);
+		if (isMssql(this.db)) {
+			return sql<boolean>`${leaseExpiresAt} > convert(varchar(23), sysutcdatetime(), 126) + 'Z'`;
+		}
 		return isPostgres(this.db)
 			? sql<boolean>`${leaseExpiresAt}::timestamptz > clock_timestamp()`
 			: sql<boolean>`${leaseExpiresAt} > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
@@ -3028,12 +3034,18 @@ export class MediaUsageRepository {
 
 	private cleanupTimestampIsDue(column: string) {
 		const timestamp = sql.ref(column);
+		if (isMssql(this.db)) {
+			return sql<boolean>`${timestamp} <= convert(varchar(23), sysutcdatetime(), 126) + 'Z'`;
+		}
 		return isPostgres(this.db)
 			? sql<boolean>`${timestamp}::timestamptz <= clock_timestamp()`
 			: sql<boolean>`${timestamp} <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
 	}
 
 	private cleanupTimestampOffset(offsetSeconds: number): RawBuilder<string> {
+		if (isMssql(this.db)) {
+			return sql<string>`convert(varchar(23), dateadd(second, ${offsetSeconds}, sysutcdatetime()), 126) + 'Z'`;
+		}
 		if (isPostgres(this.db)) {
 			return sql<string>`to_char(
 				(clock_timestamp() AT TIME ZONE 'UTC') + (${offsetSeconds} * INTERVAL '1 second'),
@@ -3049,6 +3061,9 @@ export class MediaUsageRepository {
 
 	private generationWriteLeaseHasExpired(column: string) {
 		const leaseExpiresAt = sql.ref(column);
+		if (isMssql(this.db)) {
+			return sql<boolean>`${leaseExpiresAt} <= convert(varchar(23), sysutcdatetime(), 126) + 'Z'`;
+		}
 		return isPostgres(this.db)
 			? sql<boolean>`${leaseExpiresAt}::timestamptz <= clock_timestamp()`
 			: sql<boolean>`${leaseExpiresAt} <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
@@ -3504,6 +3519,9 @@ export class MediaUsageRepository {
 
 	private generationWriteLeaseExpiryIsInFuture(column: string) {
 		const leaseExpiresAt = sql.ref(column);
+		if (isMssql(this.db)) {
+			return sql<boolean>`${leaseExpiresAt} > convert(varchar(23), sysutcdatetime(), 126) + 'Z'`;
+		}
 		return isPostgres(this.db)
 			? sql<boolean>`${leaseExpiresAt}::timestamptz > clock_timestamp()`
 			: sql<boolean>`${leaseExpiresAt} > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
@@ -3552,6 +3570,9 @@ export class MediaUsageRepository {
 	}
 
 	private generationWriteLeaseTimestampOffset(offsetSeconds: number): RawBuilder<string> {
+		if (isMssql(this.db)) {
+			return sql<string>`convert(varchar(23), dateadd(second, ${offsetSeconds}, sysutcdatetime()), 126) + 'Z'`;
+		}
 		if (isPostgres(this.db)) {
 			return sql<string>`to_char(
 				(clock_timestamp() AT TIME ZONE 'UTC') + (${offsetSeconds} * INTERVAL '1 second'),

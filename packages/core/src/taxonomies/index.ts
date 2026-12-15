@@ -98,30 +98,30 @@ async function selectEntryTermRows(
 			coalesce(exact_term.locale, default_term.locale) AS locale,
 			coalesce(exact_term.translation_group, default_term.translation_group) AS translation_group
 		FROM ${sql.ref(tableName)} AS content
-		INNER JOIN content_taxonomies AS pivot
-			ON pivot.entry_id = content.translation_group
-			AND pivot.collection = ${collection}
+		INNER JOIN content_taxonomies AS ct_pivot
+			ON ct_pivot.entry_id = content.translation_group
+			AND ct_pivot.collection = ${collection}
 		LEFT JOIN taxonomies AS exact_term
-			ON exact_term.translation_group = pivot.taxonomy_id
+			ON exact_term.translation_group = ct_pivot.taxonomy_id
 			AND ${preferredMatch}
 			${
 				hasAliases
 					? sql`AND exact_term.id = (
 				SELECT candidate.id FROM taxonomies AS candidate
-				WHERE candidate.translation_group = pivot.taxonomy_id
+				WHERE candidate.translation_group = ct_pivot.taxonomy_id
 					AND ${locale ? localeMatches("candidate.locale", locale) : sql`${canonicalLocaleColumn("candidate.locale")} = ${canonicalLocaleColumn("content.locale")}`}
 				ORDER BY ${locale ? localeOrder("candidate.locale", locale) : storedLocaleOrder("candidate.locale")}, candidate.id LIMIT 1
 			)`
 					: sql``
 			}
 		LEFT JOIN taxonomies AS default_term
-			ON default_term.translation_group = pivot.taxonomy_id
+			ON default_term.translation_group = ct_pivot.taxonomy_id
 			AND ${defaultMatch}
 			${
 				hasAliases
 					? sql`AND default_term.id = (
 				SELECT candidate.id FROM taxonomies AS candidate
-				WHERE candidate.translation_group = pivot.taxonomy_id
+				WHERE candidate.translation_group = ct_pivot.taxonomy_id
 					AND ${localeMatches("candidate.locale", defaultLocale)}
 				ORDER BY ${localeOrder("candidate.locale", defaultLocale)}, candidate.id LIMIT 1
 			)`

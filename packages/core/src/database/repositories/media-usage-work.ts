@@ -1,7 +1,7 @@
 import { sql, type Kysely, type RawBuilder, type Selectable } from "kysely";
 import { ulid } from "ulidx";
 
-import { isPostgres } from "../dialect-helpers.js";
+import { isMssql, isPostgres } from "../dialect-helpers.js";
 import type { Database, MediaUsageWorkTable } from "../types.js";
 import { decodeCursor, encodeCursor, type FindManyResult } from "./types.js";
 
@@ -999,6 +999,9 @@ export class MediaUsageWorkRepository {
 	}
 
 	private leaseIsLive(): RawBuilder<boolean> {
+		if (isMssql(this.db)) {
+			return sql<boolean>`lease_expires_at > convert(varchar(23), sysutcdatetime(), 126) + 'Z'`;
+		}
 		return isPostgres(this.db)
 			? sql<boolean>`lease_expires_at::timestamptz > clock_timestamp()`
 			: sql<boolean>`lease_expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
@@ -1006,6 +1009,9 @@ export class MediaUsageWorkRepository {
 
 	private qualifiedLeaseIsLive(column: string): RawBuilder<boolean> {
 		const expiry = sql.ref(column);
+		if (isMssql(this.db)) {
+			return sql<boolean>`${expiry} > convert(varchar(23), sysutcdatetime(), 126) + 'Z'`;
+		}
 		return isPostgres(this.db)
 			? sql<boolean>`${expiry} > to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`
 			: sql<boolean>`${expiry} > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
@@ -1031,6 +1037,9 @@ export class MediaUsageWorkRepository {
 			| "due.next_attempt_at"
 			| "due.lease_expires_at",
 	): RawBuilder<boolean> {
+		if (isMssql(this.db)) {
+			return sql<boolean>`${sql.ref(column)} <= convert(varchar(23), sysutcdatetime(), 126) + 'Z'`;
+		}
 		return isPostgres(this.db)
 			? sql<boolean>`${sql.ref(column)} <= to_char(
 				statement_timestamp() AT TIME ZONE 'UTC',
@@ -1040,6 +1049,9 @@ export class MediaUsageWorkRepository {
 	}
 
 	private timestampOffset(offsetSeconds: number): RawBuilder<string> {
+		if (isMssql(this.db)) {
+			return sql<string>`convert(varchar(23), dateadd(second, ${offsetSeconds}, sysutcdatetime()), 126) + 'Z'`;
+		}
 		if (isPostgres(this.db)) {
 			return sql<string>`to_char(
 				(clock_timestamp() AT TIME ZONE 'UTC') + (${offsetSeconds} * INTERVAL '1 second'),

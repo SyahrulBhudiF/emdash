@@ -1,7 +1,7 @@
 import { sql, type Kysely, type RawBuilder, type Selectable } from "kysely";
 import { ulid } from "ulidx";
 
-import { isPostgres, tableExists } from "../../database/dialect-helpers.js";
+import { isMssql, isPostgres, tableExists } from "../../database/dialect-helpers.js";
 import type { Database, MediaUsageActivationTable } from "../../database/types.js";
 import {
 	installMediaUsageCaptureTriggers,
@@ -740,18 +740,27 @@ function activeActivationLease(db: Kysely<Database>, leaseToken: string): RawBui
 }
 
 function timestampIsDue(db: Kysely<Database>, column: string): RawBuilder<boolean> {
+	if (isMssql(db)) {
+		return sql<boolean>`${sql.ref(column)} <= convert(varchar(23), sysutcdatetime(), 126) + 'Z'`;
+	}
 	return isPostgres(db)
 		? sql<boolean>`${sql.ref(column)}::timestamptz <= clock_timestamp()`
 		: sql<boolean>`${sql.ref(column)} <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
 }
 
 function timestampIsLive(db: Kysely<Database>, column: string): RawBuilder<boolean> {
+	if (isMssql(db)) {
+		return sql<boolean>`${sql.ref(column)} > convert(varchar(23), sysutcdatetime(), 126) + 'Z'`;
+	}
 	return isPostgres(db)
 		? sql<boolean>`${sql.ref(column)}::timestamptz > clock_timestamp()`
 		: sql<boolean>`${sql.ref(column)} > strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
 }
 
 function timestampOffset(db: Kysely<Database>, seconds: number): RawBuilder<string> {
+	if (isMssql(db)) {
+		return sql<string>`convert(varchar(23), dateadd(second, ${seconds}, sysutcdatetime()), 126) + 'Z'`;
+	}
 	if (isPostgres(db)) {
 		return sql<string>`to_char(
 			clock_timestamp() AT TIME ZONE 'UTC' + (${seconds} * interval '1 second'),

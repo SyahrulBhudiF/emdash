@@ -7,7 +7,7 @@
 import type { Kysely } from "kysely";
 import { sql } from "kysely";
 
-import { isSqlite, tableExists as dialectTableExists } from "../database/dialect-helpers.js";
+import { isMssql, isSqlite, tableExists as dialectTableExists } from "../database/dialect-helpers.js";
 import type { Database } from "../database/types.js";
 import { validateIdentifier } from "../database/validate.js";
 import { isStoragelessFieldRow } from "../schema/types.js";
@@ -456,6 +456,41 @@ export class FTSManager {
 	async getSearchMetadata(
 		collectionSlugs?: string[],
 	): Promise<Map<string, CollectionSearchMetadata>> {
+		if (isMssql(this.db)) {
+			let collectionQuery = this.db
+				.selectFrom("_emdash_collections")
+				.select(["id", "slug", "search_config", "title_field", "url_pattern"])
+				.where("search_config", "is not", null);
+			if (collectionSlugs?.length) {
+				collectionQuery = collectionQuery.where("slug", "in", collectionSlugs);
+			}
+			const collections = await collectionQuery.execute();
+			const metadata = new Map<string, CollectionSearchMetadata>();
+			for (const collection of collections) {
+				const config = collection.search_config
+					? parseSearchConfig(collection.search_config, collection.title_field)
+					: null;
+				if (!config?.enabled) continue;
+				const fields = await this.db
+					.selectFrom("_emdash_fields")
+					.select(["slug", "type", "validation"])
+					.where("collection_id", "=", collection.id)
+					.where("searchable", "=", 1)
+					.orderBy("sort_order", "asc")
+					.orderBy("created_at", "asc")
+					.execute();
+				const searchableFields = fields
+					.filter((field) => !isStoragelessFieldRow(field))
+					.map((field) => field.slug);
+				metadata.set(collection.slug, {
+					urlPattern: collection.url_pattern,
+					config,
+					searchableFields,
+					hasTitle: fields.some((field) => field.slug === "title"),
+				});
+			}
+			return metadata;
+		}
 		if (!isSqlite(this.db)) return new Map();
 
 		let query = this.db
@@ -609,7 +644,7 @@ export class FTSManager {
 		if (options?.tokenize !== undefined) {
 			resolveSearchTokenizer(options.tokenize);
 		}
-		if (!isSqlite(this.db)) {
+		if (!isSqlite(this.db) && !isMssql(this.db)) {
 			throw new Error("Full-text search is only available with SQLite databases");
 		}
 		// Get searchable fields
@@ -626,8 +661,10 @@ export class FTSManager {
 		const weights = options?.weights ?? existing?.weights;
 		const tokenize = options?.tokenize ?? existing?.tokenize;
 
-		// Rebuild from scratch to ensure clean state (no duplicate rows)
-		await this.rebuildIndex(collectionSlug, searchableFields, weights, tokenize);
+		if (isSqlite(this.db)) {
+			// Rebuild from scratch to ensure clean state (no duplicate rows)
+			await this.rebuildIndex(collectionSlug, searchableFields, weights, tokenize);
+		}
 
 		// Update search config
 		await this.setSearchConfig(collectionSlug, {
@@ -643,8 +680,8 @@ export class FTSManager {
 	 * Drops the FTS table and triggers.
 	 */
 	async disableSearch(collectionSlug: string): Promise<void> {
-		if (!isSqlite(this.db)) return;
-		await this.dropFtsTable(collectionSlug);
+		if (!isSqlite(this.db) && !isMssql(this.db)) return;
+		if (isSqlite(this.db)) await this.dropFtsTable(collectionSlug);
 		const existing = await this.getSearchConfig(collectionSlug);
 		await this.setSearchConfig(collectionSlug, {
 			enabled: false,

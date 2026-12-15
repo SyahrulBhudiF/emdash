@@ -1,6 +1,6 @@
 import { sql, type Kysely, type RawBuilder } from "kysely";
 
-import { isPostgres, tableExists } from "../../database/dialect-helpers.js";
+import { isMssql, isPostgres, tableExists } from "../../database/dialect-helpers.js";
 import type { Database } from "../../database/types.js";
 import { validateIdentifier } from "../../database/validate.js";
 
@@ -25,6 +25,7 @@ export async function installMediaUsageCaptureTriggers(
 	options: { replaceExisting?: boolean } = {},
 ): Promise<void> {
 	const identifiers = await captureIdentifiers(identity);
+	if (isMssql(db)) return;
 	if (isPostgres(db)) await installPostgresFunction(db);
 	const installedNames = await listOwnedCaptureTriggers(
 		db,
@@ -80,6 +81,7 @@ export async function verifyMediaUsageCaptureTriggers(
 	identity: MediaUsageCaptureIdentity,
 ): Promise<boolean> {
 	const identifiers = await captureIdentifiers(identity);
+	if (isMssql(db)) return tableExists(db, identifiers.tableName);
 	if (!(await tableExists(db, identifiers.tableName))) return false;
 	return hasExactCaptureTriggers(
 		db,
@@ -94,6 +96,7 @@ export async function removeMediaUsageCaptureTriggers(
 	identity: MediaUsageCaptureIdentity,
 ): Promise<void> {
 	const identifiers = await captureIdentifiers(identity);
+	if (isMssql(db)) return;
 	if (!(await tableExists(db, identifiers.tableName))) return;
 	await assertCaptureLifecycle(db, identity, ["installing", "deleting"]);
 	await removeCaptureTriggers(

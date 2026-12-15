@@ -19,7 +19,7 @@ import type {
 	QueryResult,
 	RawBuilder,
 } from "kysely";
-import { PostgresAdapter, sql } from "kysely";
+import { MssqlAdapter, PostgresAdapter, sql } from "kysely";
 
 import type { DatabaseDialectType } from "../db/adapters.js";
 import type { Database } from "./types.js";
@@ -38,6 +38,9 @@ export function detectDialect(db: Kysely<any>): DatabaseDialectType {
 	if (adapter instanceof PostgresAdapter || adapter.constructor.name === "PostgresAdapter") {
 		return "postgres";
 	}
+	if (adapter instanceof MssqlAdapter || adapter.constructor.name === "MssqlAdapter") {
+		return "mssql";
+	}
 	return "sqlite";
 }
 
@@ -51,12 +54,18 @@ export function isPostgres(db: Kysely<any>): boolean {
 	return detectDialect(db) === "postgres";
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- accepts any Kysely instance
+export function isMssql(db: Kysely<any>): boolean {
+	return detectDialect(db) === "mssql";
+}
+
 /** Literal substring position, avoiding D1's 50-byte LIKE pattern limit. */
 export function textPosition<DB>(
 	db: Kysely<DB>,
 	value: Expression<string>,
 	term: Expression<string>,
 ): RawBuilder<number> {
+	if (isMssql(db)) return sql`charindex(${term}, ${value})`;
 	return isPostgres(db) ? sql`strpos(${value}, ${term})` : sql`instr(${value}, ${term})`;
 }
 
@@ -142,6 +151,9 @@ export function compoundSelectLimit(db: Kysely<any>): number | null {
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- accepts any Kysely instance
 export function currentTimestamp(db: Kysely<any>): RawBuilder<string> {
+	if (isMssql(db)) {
+		return sql`(convert(varchar(33), sysutcdatetime(), 126) + 'Z')`;
+	}
 	if (isPostgres(db)) {
 		return sql`CURRENT_TIMESTAMP`;
 	}
@@ -157,6 +169,9 @@ export function currentTimestamp(db: Kysely<any>): RawBuilder<string> {
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- accepts any Kysely instance
 export function currentTimestampValue(db: Kysely<any>): RawBuilder<string> {
+	if (isMssql(db)) {
+		return sql`convert(varchar(33), sysutcdatetime(), 126) + 'Z'`;
+	}
 	if (isPostgres(db)) {
 		return sql`CURRENT_TIMESTAMP`;
 	}
@@ -183,6 +198,15 @@ export function buildStatusCondition(
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- accepts any Kysely instance
 export async function tableExists(db: Kysely<any>, tableName: string): Promise<boolean> {
+	if (isMssql(db)) {
+		const result = await sql<{ exists: number }>`
+			SELECT CASE WHEN EXISTS (
+				SELECT 1 FROM sys.tables
+				WHERE schema_id = SCHEMA_ID() AND name = ${tableName}
+			) THEN 1 ELSE 0 END AS [exists]
+		`.execute(db);
+		return Number(result.rows[0]?.exists ?? 0) === 1;
+	}
 	if (isPostgres(db)) {
 		// Scope to the active schema (matches indexExists/columnExists below).
 		// Hardcoding 'public' breaks non-public-schema Postgres deployments.
@@ -207,6 +231,16 @@ export async function tableExists(db: Kysely<any>, tableName: string): Promise<b
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- accepts any Kysely instance
 export async function indexExists(db: Kysely<any>, indexName: string): Promise<boolean> {
+	if (isMssql(db)) {
+		const result = await sql<{ exists: number }>`
+			SELECT CASE WHEN EXISTS (
+				SELECT 1 FROM sys.indexes AS i
+				INNER JOIN sys.tables AS t ON t.object_id = i.object_id
+				WHERE t.schema_id = SCHEMA_ID() AND i.name = ${indexName}
+			) THEN 1 ELSE 0 END AS [exists]
+		`.execute(db);
+		return Number(result.rows[0]?.exists ?? 0) === 1;
+	}
 	if (isPostgres(db)) {
 		const result = await sql<{ exists: boolean }>`
 			SELECT EXISTS(
@@ -233,6 +267,15 @@ export async function columnExists(
 	tableName: string,
 	columnName: string,
 ): Promise<boolean> {
+	if (isMssql(db)) {
+		const result = await sql<{ exists: number }>`
+			SELECT CASE WHEN EXISTS (
+				SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+				WHERE TABLE_SCHEMA = SCHEMA_NAME() AND TABLE_NAME = ${tableName} AND COLUMN_NAME = ${columnName}
+			) THEN 1 ELSE 0 END AS [exists]
+		`.execute(db);
+		return Number(result.rows[0]?.exists ?? 0) === 1;
+	}
 	if (isPostgres(db)) {
 		const result = await sql<{ exists: boolean }>`
 			SELECT EXISTS(
@@ -257,6 +300,14 @@ export async function columnExists(
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- accepts any Kysely instance
 export async function listTablesLike(db: Kysely<any>, pattern: string): Promise<string[]> {
+	if (isMssql(db)) {
+		const result = await sql<{ name: string }>`
+			SELECT TABLE_NAME AS name FROM INFORMATION_SCHEMA.TABLES
+			WHERE TABLE_SCHEMA = SCHEMA_NAME() AND TABLE_TYPE = 'BASE TABLE' AND TABLE_NAME LIKE ${pattern}
+			ORDER BY TABLE_NAME
+		`.execute(db);
+		return result.rows.map((r) => r.name);
+	}
 	if (isPostgres(db)) {
 		// Scope to the connection's active schema rather than hardcoding
 		// 'public'. A Postgres deployment using a non-public schema (per-tenant
@@ -291,6 +342,15 @@ export async function listTableColumns(
 	db: Kysely<any>,
 	tableName: string,
 ): Promise<TableColumnInfo[]> {
+	if (isMssql(db)) {
+		const result = await sql<{ name: string; type: string }>`
+			SELECT COLUMN_NAME AS name, DATA_TYPE AS type
+			FROM INFORMATION_SCHEMA.COLUMNS
+			WHERE TABLE_SCHEMA = SCHEMA_NAME() AND TABLE_NAME = ${tableName}
+			ORDER BY ORDINAL_POSITION
+		`.execute(db);
+		return result.rows;
+	}
 	if (isPostgres(db)) {
 		const result = await sql<{
 			column_name: string;
@@ -322,7 +382,10 @@ export async function listTableColumns(
  * postgres: bytea
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- accepts any Kysely instance
-export function binaryType(db: Kysely<any>): ColumnDataType {
+export function binaryType(db: Kysely<any>): ColumnDataType | RawBuilder<unknown> {
+	if (isMssql(db)) {
+		return sql`varbinary(max)`;
+	}
 	if (isPostgres(db)) {
 		return "bytea";
 	}
@@ -345,6 +408,9 @@ export function binaryType(db: Kysely<any>): ColumnDataType {
 export function jsonExtractExpr(db: Kysely<any>, column: string, path: string): string {
 	validateIdentifier(column, "JSON column name");
 	validateJsonFieldName(path, "JSON path");
+	if (isMssql(db)) {
+		return `JSON_VALUE(${column}, '$.${path}')`;
+	}
 	if (isPostgres(db)) {
 		return `(${column})::jsonb->>'${path}'`;
 	}
@@ -386,6 +452,11 @@ export function pluginDataExtractExpr(
 	options?: { numeric?: boolean },
 ): string {
 	validateJsonFieldName(field, "plugin storage field name");
+	if (isMssql(db)) {
+		const text = `JSON_VALUE(data, '$.${field}')`;
+		if (!options?.numeric) return text;
+		return `CASE WHEN ISJSON(data) = 1 AND TRY_CONVERT(float, ${text}) IS NOT NULL THEN TRY_CONVERT(float, ${text}) END`;
+	}
 	if (isPostgres(db)) {
 		const text = `(data)::jsonb->>'${field}'`;
 		if (!options?.numeric) return text;
@@ -430,6 +501,19 @@ export function pluginDataWriteExpr(
 	setEntries: Array<[string, unknown]>,
 	deltaEntries: Array<[string, number]>,
 ): RawBuilder<string> {
+	if (isMssql(db)) {
+		let expr: RawBuilder<unknown> = sql`data`;
+		for (const [field, value] of setEntries) {
+			validateJsonFieldName(field, "plugin storage set field name");
+			const json = JSON.stringify(value ?? null);
+			expr = sql`JSON_MODIFY(${expr}, ${sql.lit(`$.${field}`)}, ${json})`;
+		}
+		for (const [field, n] of deltaEntries) {
+			const numericExtract = pluginDataExtractExpr(db, field, { numeric: true });
+			expr = sql`JSON_MODIFY(${expr}, ${sql.lit(`$.${field}`)}, COALESCE(${sql.raw(numericExtract)}, 0) + ${n})`;
+		}
+		return sql<string>`${expr}`;
+	}
 	const pg = isPostgres(db);
 	let expr: RawBuilder<unknown> = pg ? sql`data::jsonb` : sql`data`;
 
@@ -466,6 +550,9 @@ export function pluginDataWriteExpr(
 function jsonObjectBaseExpr(db: Kysely<any>, column: string): RawBuilder<unknown> {
 	validateIdentifier(column, "JSON column name");
 	const ref = sql.ref(column);
+	if (isMssql(db)) {
+		return sql`CASE WHEN ISJSON(${ref}) = 1 AND LEFT(LTRIM(${ref}), 1) = '{' THEN ${ref} ELSE '{}' END`;
+	}
 	if (isPostgres(db)) {
 		return sql`CASE WHEN jsonb_typeof(${ref}::jsonb) = 'object' THEN ${ref}::jsonb ELSE '{}'::jsonb END`;
 	}
@@ -489,6 +576,9 @@ export function jsonObjectSetKeyExpr(
 ): RawBuilder<string> {
 	validateJsonFieldName(key, "JSON object key");
 	const base = jsonObjectBaseExpr(db, column);
+	if (isMssql(db)) {
+		return sql<string>`JSON_MODIFY(${base}, ${sql.lit(`$.${key}`)}, ${valueJson})`;
+	}
 	if (isPostgres(db)) {
 		return sql<string>`(jsonb_set(${base}, ${sql.lit(`{${key}}`)}, ${valueJson}::jsonb))::text`;
 	}
@@ -509,6 +599,9 @@ export function jsonObjectRemoveKeyExpr(
 ): RawBuilder<string> {
 	validateJsonFieldName(key, "JSON object key");
 	const base = jsonObjectBaseExpr(db, column);
+	if (isMssql(db)) {
+		return sql<string>`JSON_MODIFY(${base}, ${sql.lit(`$.${key}`)}, NULL)`;
+	}
 	if (isPostgres(db)) {
 		return sql<string>`(${base} - ${sql.lit(key)})::text`;
 	}
@@ -519,6 +612,22 @@ export function pluginDataUpdateGuard(
 	db: Kysely<Database>,
 	deltaEntries: Array<[string, number]>,
 ): RawBuilder<boolean> {
+	if (isMssql(db)) {
+		const conditions: RawBuilder<boolean>[] = [
+			sql`ISJSON(data) = 1 AND LEFT(LTRIM(data), 1) = '{'`,
+		];
+		for (const [field, amount] of deltaEntries) {
+			const rawValue = sql`JSON_VALUE(data, ${sql.lit(`$.${field}`)})`;
+			const numeric = sql`TRY_CONVERT(float, ${rawValue})`;
+			const base = sql`coalesce(${numeric}, 0)`;
+			const integral = sql`${base} = FLOOR(${base})`;
+			const lower = Math.max(Number.MIN_SAFE_INTEGER, Number.MIN_SAFE_INTEGER - amount);
+			const upper = Math.min(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER - amount);
+			conditions.push(sql`((${rawValue} IS NULL OR ${numeric} IS NOT NULL)
+				AND ${integral} AND ${base} >= ${lower} AND ${base} <= ${upper})`);
+		}
+		return sql`(${sql.join(conditions, sql` and `)})`;
+	}
 	const pg = isPostgres(db);
 	const conditions: RawBuilder<boolean>[] = [
 		pg ? sql`jsonb_typeof(data::jsonb) = 'object'` : sql`json_type(data) = 'object'`,
@@ -555,6 +664,9 @@ export function pluginDataUpdateGuard(
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- accepts any Kysely instance
 export function pluginDataOrderExpr(db: Kysely<any>, field: string): string {
 	validateJsonFieldName(field, "plugin storage order field name");
+	if (isMssql(db)) {
+		return `JSON_VALUE(data, '$.${field}')`;
+	}
 	if (isPostgres(db)) {
 		return `(data)::jsonb->'${field}'`;
 	}

@@ -15,7 +15,7 @@ import type { LiveLoader } from "astro/loaders";
 import { Kysely, type RawBuilder, sql, type Dialect, type SqlBool } from "kysely";
 
 import { readStagedSlug } from "./content/staged-slug.js";
-import { buildStatusCondition, isPostgres } from "./database/dialect-helpers.js";
+import { buildStatusCondition, isMssql, isPostgres } from "./database/dialect-helpers.js";
 import { kyselyLogOption } from "./database/instrumentation.js";
 import { jsonTextValues } from "./database/json-recordset.js";
 import {
@@ -163,6 +163,13 @@ export const FOLDED_AUTHOR_BYLINE = Symbol.for("emdash:foldedAuthorByline");
 function foldedHydrationSelects(db: Kysely<any>, type: string, outer: string) {
 	const o = sql.ref(outer);
 	const pg = isPostgres(db);
+	if (isMssql(db)) {
+		return {
+			terms: sql`NULL AS ${sql.ref("_emdash_terms")}`,
+			bylines: sql`NULL AS ${sql.ref("_emdash_bylines")}`,
+			bylinesExist: sql`NULL AS ${sql.ref("_emdash_bylines_exist")}`,
+		};
+	}
 	const obj = (pairs: string) =>
 		pg ? sql.raw(`json_build_object(${pairs})`) : sql.raw(`json_object(${pairs})`);
 	const agg = (inner: RawBuilder<unknown>) =>
@@ -288,6 +295,12 @@ function foldedHydrationSelects(db: Kysely<any>, type: string, outer: string) {
 function foldedSeoSelect(db: Kysely<any>, type: string, outer: string) {
 	const o = sql.ref(outer);
 	const pg = isPostgres(db);
+	if (isMssql(db)) {
+		const obj = sql.raw(
+			"JSON_OBJECT('seo_title': s.seo_title, 'seo_description': s.seo_description, 'seo_image': s.seo_image, 'seo_canonical': s.seo_canonical, 'seo_no_index': s.seo_no_index)",
+		);
+		return sql`(SELECT TOP 1 ${obj} FROM ${sql.ref("_emdash_seo")} AS s WHERE s.collection = ${type} AND s.content_id = ${o}.id) AS ${sql.ref(SEO_FOLDED_COLUMN)}`;
+	}
 	// Use raw column names (not aliases) as JSON keys: the JSON is expanded back
 	// onto SEO_COLUMN_ALIASES in JS, and keeping the keys matched to the
 	// underlying columns makes the SQL readable and the expansion 1-to-1.
@@ -299,6 +312,14 @@ function foldedSeoSelect(db: Kysely<any>, type: string, outer: string) {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- any Kysely instance
 function foldedBooleanFieldsSelect(db: Kysely<any>, type: string) {
+	if (isMssql(db)) {
+		return sql`(
+			SELECT '[' + COALESCE(STRING_AGG('"' + STRING_ESCAPE(f.slug, 'json') + '"', ','), '') + ']'
+			FROM ${sql.ref("_emdash_fields")} AS f
+			INNER JOIN ${sql.ref("_emdash_collections")} AS c ON c.id = f.collection_id
+			WHERE c.slug = ${type} AND f.type = ${"boolean"}
+		) AS ${sql.ref(BOOLEAN_FIELDS_FOLDED_COLUMN)}`;
+	}
 	const aggregate = isPostgres(db)
 		? sql`coalesce(json_agg(f.slug), '[]'::json)`
 		: sql`json_group_array(f.slug)`;
@@ -1389,6 +1410,14 @@ function buildPivotLimitOffset(
 	fetchLimit: number | undefined,
 	offset: number | undefined,
 ): ReturnType<typeof sql> {
+	if (isMssql(db)) {
+		if (fetchLimit != null && offset != null) {
+			return sql`OFFSET ${offset} ROWS FETCH NEXT ${fetchLimit} ROWS ONLY`;
+		}
+		if (fetchLimit != null) return sql`OFFSET 0 ROWS FETCH NEXT ${fetchLimit} ROWS ONLY`;
+		if (offset != null) return sql`OFFSET ${offset} ROWS`;
+		return sql``;
+	}
 	if (fetchLimit != null && offset != null) return sql`LIMIT ${fetchLimit} OFFSET ${offset}`;
 	if (fetchLimit != null) return sql`LIMIT ${fetchLimit}`;
 	if (offset != null) {
@@ -1530,6 +1559,7 @@ export function buildTaxonomyPivotQuery(
 	const firstGroupCond = taxonomyValuesCondition(db, "ct.taxonomy_id", firstGroups, groupsAsJson);
 	const idPinned =
 		!isPostgres(db) &&
+		!isMssql(db) &&
 		(typeof fieldFilters.id === "string" ||
 			(Array.isArray(fieldFilters.id) && fieldFilters.id.length > 0));
 	// Without explicit IDs, `CROSS JOIN` keeps the pivot as the outer table.
@@ -1544,7 +1574,8 @@ export function buildTaxonomyPivotQuery(
 	// `deleted_at IS NULL` (a trash with many distinct deletion times): it
 	// walks the collection's `(deleted_at, status)` index and probes the pivot
 	// once per published row.
-	const pivotContentJoin = isPostgres(db) || driveFromContent ? sql`JOIN` : sql`CROSS JOIN`;
+	const pivotContentJoin =
+		isPostgres(db) || isMssql(db) || driveFromContent ? sql`JOIN` : sql`CROSS JOIN`;
 	// Explicit IDs bound the candidate set independently of term size and sort.
 	// Keep them outside the pivot loop, including when no LIMIT can stop it.
 	const from = idPinned
@@ -2084,7 +2115,13 @@ export function emdashLoader(): LiveLoader<EntryData, EntryFilter, LoaderCollect
 					// LIMIT is present, so a bare offset uses `LIMIT -1`
 					// (unbounded); Postgres takes a standalone OFFSET.
 					let limitOffsetClause = sql``;
-					if (fetchLimit != null && offset != null) {
+					if (isMssql(db) && fetchLimit != null && offset != null) {
+						limitOffsetClause = sql`OFFSET ${offset} ROWS FETCH NEXT ${fetchLimit} ROWS ONLY`;
+					} else if (isMssql(db) && fetchLimit != null) {
+						limitOffsetClause = sql`OFFSET 0 ROWS FETCH NEXT ${fetchLimit} ROWS ONLY`;
+					} else if (isMssql(db) && offset != null) {
+						limitOffsetClause = sql`OFFSET ${offset} ROWS`;
+					} else if (fetchLimit != null && offset != null) {
 						limitOffsetClause = sql`LIMIT ${fetchLimit} OFFSET ${offset}`;
 					} else if (fetchLimit != null) {
 						limitOffsetClause = sql`LIMIT ${fetchLimit}`;
@@ -2225,32 +2262,57 @@ export function emdashLoader(): LiveLoader<EntryData, EntryFilter, LoaderCollect
 				const titleFieldSelect = sql`(
 					SELECT title_field FROM ${sql.ref("_emdash_collections")} WHERE slug = ${type}
 				) AS _emdash_title_field`;
-				const metadataSelect = sql`(
-					SELECT ${jsonObject}(
-						'bylinesExist', _emdash_bylines_exist,
-						'booleanFields', _emdash_boolean_fields,
-						'titleField', _emdash_title_field
-					)
-					FROM (SELECT ${bylinesExistSelect}, ${booleanFieldsSelect}, ${titleFieldSelect}) AS metadata
-				) AS _emdash_entry_metadata`;
+				const metadataSelect = isMssql(db)
+					? sql`(
+							SELECT JSON_OBJECT(
+								'bylinesExist': _emdash_bylines_exist,
+								'booleanFields': JSON_QUERY(_emdash_boolean_fields),
+								'titleField': _emdash_title_field
+							)
+							FROM (SELECT ${bylinesExistSelect}, ${booleanFieldsSelect}, ${titleFieldSelect}) AS metadata
+						) AS _emdash_entry_metadata`
+					: sql`(
+							SELECT ${jsonObject}(
+								'bylinesExist', _emdash_bylines_exist,
+								'booleanFields', _emdash_boolean_fields,
+								'titleField', _emdash_title_field
+							)
+							FROM (SELECT ${bylinesExistSelect}, ${booleanFieldsSelect}, ${titleFieldSelect}) AS metadata
+						) AS _emdash_entry_metadata`;
 				const slugVisibility = filter?.publishedOnly ? sql`AND c.status = ${"published"}` : sql``;
 				const result = locale
-					? await sql<Record<string, unknown>>`
-							SELECT c.*, ${seoSelect}, ${termsSelect}, ${bylinesSelect}, ${metadataSelect}
-							FROM ${sql.ref(tableName)} AS c
-							WHERE c.deleted_at IS NULL
-							AND ((c.slug = ${id} AND ${localeMatches("c.locale", locale)} ${slugVisibility}) OR c.id = ${id})
-							ORDER BY CASE WHEN c.id = ${id} THEN 0 ELSE 1 END, ${localeOrder("c.locale", locale)}, c.id
-							LIMIT 1
-						`.execute(db)
-					: await sql<Record<string, unknown>>`
-							SELECT c.*, ${seoSelect}, ${termsSelect}, ${bylinesSelect}, ${metadataSelect}
-							FROM ${sql.ref(tableName)} AS c
-							WHERE c.deleted_at IS NULL
-							AND ((c.slug = ${id} ${slugVisibility}) OR c.id = ${id})
-							ORDER BY CASE WHEN c.id = ${id} THEN 0 ELSE 1 END, ${defaultLocaleFirst("c.locale")}, c.locale, c.id
-							LIMIT 1
-						`.execute(db);
+					? isMssql(db)
+						? await sql<Record<string, unknown>>`
+								SELECT TOP 1 c.*, ${seoSelect}, ${termsSelect}, ${bylinesSelect}, ${metadataSelect}
+								FROM ${sql.ref(tableName)} AS c
+								WHERE c.deleted_at IS NULL
+								AND ((c.slug = ${id} AND ${localeMatches("c.locale", locale)} ${slugVisibility}) OR c.id = ${id})
+								ORDER BY CASE WHEN c.id = ${id} THEN 0 ELSE 1 END, ${localeOrder("c.locale", locale)}, c.id
+							`.execute(db)
+						: await sql<Record<string, unknown>>`
+								SELECT c.*, ${seoSelect}, ${termsSelect}, ${bylinesSelect}, ${metadataSelect}
+								FROM ${sql.ref(tableName)} AS c
+								WHERE c.deleted_at IS NULL
+								AND ((c.slug = ${id} AND ${localeMatches("c.locale", locale)} ${slugVisibility}) OR c.id = ${id})
+								ORDER BY CASE WHEN c.id = ${id} THEN 0 ELSE 1 END, ${localeOrder("c.locale", locale)}, c.id
+								LIMIT 1
+							`.execute(db)
+					: isMssql(db)
+						? await sql<Record<string, unknown>>`
+								SELECT TOP 1 c.*, ${seoSelect}, ${termsSelect}, ${bylinesSelect}, ${metadataSelect}
+								FROM ${sql.ref(tableName)} AS c
+								WHERE c.deleted_at IS NULL
+								AND ((c.slug = ${id} ${slugVisibility}) OR c.id = ${id})
+								ORDER BY CASE WHEN c.id = ${id} THEN 0 ELSE 1 END, ${defaultLocaleFirst("c.locale")}, c.locale, c.id
+							`.execute(db)
+						: await sql<Record<string, unknown>>`
+								SELECT c.*, ${seoSelect}, ${termsSelect}, ${bylinesSelect}, ${metadataSelect}
+								FROM ${sql.ref(tableName)} AS c
+								WHERE c.deleted_at IS NULL
+								AND ((c.slug = ${id} ${slugVisibility}) OR c.id = ${id})
+								ORDER BY CASE WHEN c.id = ${id} THEN 0 ELSE 1 END, ${defaultLocaleFirst("c.locale")}, c.locale, c.id
+								LIMIT 1
+							`.execute(db);
 
 				const row = result.rows[0];
 				if (!row) {
@@ -2279,11 +2341,10 @@ export function emdashLoader(): LiveLoader<EntryData, EntryFilter, LoaderCollect
 				// keeping system metadata from the content table row.
 				const revisionId = filter?.revisionId;
 				if (revisionId) {
-					const revRow = await sql<{ data: string }>`
-						SELECT data FROM revisions
-						WHERE id = ${revisionId}
-						LIMIT 1
-					`.execute(db);
+					const revRow = await (isMssql(db)
+						? sql<{ data: string }>`SELECT TOP 1 data FROM revisions WHERE id = ${revisionId}`
+						: sql<{ data: string }>`SELECT data FROM revisions WHERE id = ${revisionId} LIMIT 1`
+					).execute(db);
 
 					const revData = revRow.rows[0];
 					if (revData) {
