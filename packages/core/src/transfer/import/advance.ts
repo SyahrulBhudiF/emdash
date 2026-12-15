@@ -14,7 +14,7 @@
 import type { Kysely } from "kysely";
 import type { z } from "zod";
 
-import { isPostgres } from "../../database/dialect-helpers.js";
+import { isMssql, isPostgres } from "../../database/dialect-helpers.js";
 import type { Database } from "../../database/types.js";
 import type { Storage } from "../../storage/types.js";
 import { chunks, SQL_BATCH_SIZE } from "../../utils/chunks.js";
@@ -421,7 +421,7 @@ async function reserve(context: ImportContext): Promise<void> {
 	// because the mutation has not started.
 	await checkpoint(context, { stage: "reserve" }, { state: "running" });
 	const siteId = await getOrCreateSiteId(context.db);
-	const dialect = isPostgres(context.db) ? "postgres" : "sqlite";
+	const dialect = isPostgres(context.db) ? "postgres" : isMssql(context.db) ? "mssql" : "sqlite";
 	if (siteId !== context.plan.target.siteId || dialect !== context.plan.target.dialect) {
 		throw new TransferError("TRANSFER_PLAN_DIGEST_MISMATCH", "Plan was made for another target");
 	}

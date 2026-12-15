@@ -18,9 +18,9 @@
 
 import { sql } from "kysely";
 
+import { isMssql } from "../database/dialect-helpers.js";
 import { BylineRepository } from "../database/repositories/byline.js";
 import type { BylineSummary, ContentBylineCredit } from "../database/repositories/types.js";
-import { isMssql } from "../database/dialect-helpers.js";
 import { validateIdentifier } from "../database/validate.js";
 import { resolveLocaleChain } from "../i18n/resolve.js";
 import { getDb } from "../loader.js";

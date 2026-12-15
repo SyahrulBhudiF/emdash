@@ -26,29 +26,19 @@ export async function createMigrationExecutor(
 	context: MigrationExecutorFactoryContext,
 ): Promise<MigrationExecutor> {
 	const server =
-		context.overrides?.database ??
-		optionalEnv(context.env, manifestConfig.hostEnv) ??
-		"127.0.0.1";
+		context.overrides?.database ?? optionalEnv(context.env, manifestConfig.hostEnv) ?? "127.0.0.1";
 	const portText = optionalEnv(context.env, manifestConfig.portEnv) ?? "1433";
 	const port = Number(portText);
 	if (!Number.isInteger(port) || port < 1 || port > 65535) {
 		throw new Error("SQL Server migration port is invalid.");
 	}
-	const database =
-		optionalEnv(context.env, manifestConfig.databaseEnv) ?? "emdash";
+	const database = optionalEnv(context.env, manifestConfig.databaseEnv) ?? "emdash";
 	const user = optionalEnv(context.env, manifestConfig.userEnv) ?? "sa";
 	const password = requireMigrationEnvironment(manifestConfig.passwordEnv, context.env);
 	const encrypt = optionalEnv(context.env, manifestConfig.encryptEnv);
-	const trustServerCertificate = optionalEnv(
-		context.env,
-		manifestConfig.trustServerCertificateEnv,
-	);
+	const trustServerCertificate = optionalEnv(context.env, manifestConfig.trustServerCertificateEnv);
 	const label = `${server}:${port}/${database}`;
-	const target = await createMigrationTarget("mssql", label, [
-		server,
-		String(port),
-		database,
-	]);
+	const target = await createMigrationTarget("mssql", label, [server, String(port), database]);
 	return createDirectMigrationExecutor({
 		target,
 		createDialect: () =>

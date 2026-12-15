@@ -121,7 +121,7 @@ export const siteImportPlanSchema = z.strictObject({
 	}),
 	target: z.strictObject({
 		siteId: portableIdSchema,
-		dialect: z.enum(["sqlite", "postgres"]),
+		dialect: z.enum(["sqlite", "postgres", "mssql"]),
 		emdashVersion: z.string().max(128),
 	}),
 	counts: z.partialRecord(z.enum(RECORD_KINDS), z.number().int().nonnegative()),

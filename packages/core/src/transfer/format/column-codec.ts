@@ -144,9 +144,11 @@ export function encodeColumn(
 		case "json":
 			return encodeJsonText(value);
 		case "nativeJson":
-			if (dialect === "postgres") return JSON.stringify(value);
-			if (typeof value === "number") return value;
-			return encodeJsonText(value);
+			if (dialect === "sqlite") {
+				if (typeof value === "number") return value;
+				return encodeJsonText(value);
+			}
+			return JSON.stringify(value);
 	}
 }
 

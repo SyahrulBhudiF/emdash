@@ -24,9 +24,9 @@
 
 import { sql, type Kysely } from "kysely";
 
+import { isMssql } from "../database/dialect-helpers.js";
 import type { Database } from "../database/types.js";
 import { validateIdentifier } from "../database/validate.js";
-import { isMssql } from "../database/dialect-helpers.js";
 
 export type ScaffoldItem =
 	| { type: "collection"; id: string; slug: string }

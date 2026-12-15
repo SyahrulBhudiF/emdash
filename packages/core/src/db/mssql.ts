@@ -16,6 +16,7 @@ import {
 	MssqlQueryCompiler,
 	type OperationNode,
 	OutputNode,
+	RawNode,
 	type ReturningNode,
 	ReferenceNode,
 	type SelectQueryNode,
@@ -43,7 +44,12 @@ function parseInteger(
 	if (value === undefined) return fallback;
 	const text = String(value);
 	const number = Number(text);
-	if (!INTEGER_PATTERN.test(text) || !Number.isSafeInteger(number) || number < min || number > max) {
+	if (
+		!INTEGER_PATTERN.test(text) ||
+		!Number.isSafeInteger(number) ||
+		number < min ||
+		number > max
+	) {
 		throw new Error(`${name} must be an integer from ${min} to ${max}`);
 	}
 	return number;
@@ -152,11 +158,19 @@ class EmDashMssqlQueryCompiler extends MssqlQueryCompiler {
 		});
 	}
 
-	protected override visitOrderByItem(node: Parameters<MssqlQueryCompiler["visitOrderByItem"]>[0]): void {
+	protected override visitOrderByItem(
+		node: Parameters<MssqlQueryCompiler["visitOrderByItem"]>[0],
+	): void {
 		if (!node.nulls) {
 			return super.visitOrderByItem(node);
 		}
-		const direction = node.direction === "desc" ? "desc" : "asc";
+		const rawDirection = node.direction;
+		const direction =
+			rawDirection &&
+			RawNode.is(rawDirection) &&
+			rawDirection.sqlFragments.join("").trim().toLowerCase() === "desc"
+				? "desc"
+				: "asc";
 		const wantsNullsFirst = node.nulls === "first";
 		const needsCase = wantsNullsFirst ? direction === "desc" : direction === "asc";
 		if (!needsCase) {
@@ -164,10 +178,12 @@ class EmDashMssqlQueryCompiler extends MssqlQueryCompiler {
 		}
 		this.append("case when ");
 		this.visitNode(node.orderBy);
-		this.append(` is null then ${wantsNullsFirst ? 0 : 1} else ${wantsNullsFirst ? 1 : 0} end asc, `);
+		this.append(
+			` is null then ${wantsNullsFirst ? 0 : 1} else ${wantsNullsFirst ? 1 : 0} end asc, `,
+		);
 		this.visitNode(node.orderBy);
 		if (node.direction) {
-			this.append(` ${node.direction}`);
+			this.append(` ${direction}`);
 		}
 	}
 
@@ -262,6 +278,9 @@ class EmDashMssqlQueryCompiler extends MssqlQueryCompiler {
 		}
 
 		const target = node.into;
+		if (!target) {
+			throw new Error("SQL Server upsert requires a target table");
+		}
 		const source = tableReference("excluded");
 		this.append("merge into ");
 		this.visitNode(target);
@@ -323,7 +342,6 @@ class EmDashMssqlQueryCompiler extends MssqlQueryCompiler {
 		}
 		this.append(";");
 	}
-
 }
 
 export class EmDashMssqlDialect extends MssqlDialect {

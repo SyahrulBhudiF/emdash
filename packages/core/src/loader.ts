@@ -2341,9 +2341,10 @@ export function emdashLoader(): LiveLoader<EntryData, EntryFilter, LoaderCollect
 				// keeping system metadata from the content table row.
 				const revisionId = filter?.revisionId;
 				if (revisionId) {
-					const revRow = await (isMssql(db)
-						? sql<{ data: string }>`SELECT TOP 1 data FROM revisions WHERE id = ${revisionId}`
-						: sql<{ data: string }>`SELECT data FROM revisions WHERE id = ${revisionId} LIMIT 1`
+					const revRow = await (
+						isMssql(db)
+							? sql<{ data: string }>`SELECT TOP 1 data FROM revisions WHERE id = ${revisionId}`
+							: sql<{ data: string }>`SELECT data FROM revisions WHERE id = ${revisionId} LIMIT 1`
 					).execute(db);
 
 					const revData = revRow.rows[0];

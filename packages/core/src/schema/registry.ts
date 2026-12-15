@@ -4,6 +4,7 @@ import type {
 	Insertable,
 	Kysely,
 	Selectable,
+	SqlBool,
 	Updateable,
 } from "kysely";
 import { sql } from "kysely";
@@ -1906,34 +1907,24 @@ export class SchemaRegistry {
 			.addColumn("status", mssql ? sql`nvarchar(64)` : "text", (col) => col.defaultTo("draft"))
 			.addColumn("author_id", mssql ? sql`nvarchar(100)` : "text")
 			.addColumn("primary_byline_id", mssql ? sql`nvarchar(100)` : "text")
-			.addColumn(
-				"created_at",
-				mssql ? sql`varchar(34)` : "text",
-				(col) => col.defaultTo(currentTimestamp(conn)),
+			.addColumn("created_at", mssql ? sql`varchar(34)` : "text", (col) =>
+				col.defaultTo(currentTimestamp(conn)),
 			)
-			.addColumn(
-				"updated_at",
-				mssql ? sql`varchar(34)` : "text",
-				(col) => col.defaultTo(currentTimestamp(conn)),
+			.addColumn("updated_at", mssql ? sql`varchar(34)` : "text", (col) =>
+				col.defaultTo(currentTimestamp(conn)),
 			)
 			.addColumn("published_at", mssql ? sql`varchar(34)` : "text")
 			.addColumn("scheduled_at", mssql ? sql`varchar(34)` : "text")
 			.addColumn("deleted_at", mssql ? sql`varchar(34)` : "text")
 			.addColumn("version", "integer", (col) => col.defaultTo(1))
-			.addColumn(
-				"live_revision_id",
-				mssql ? sql`nvarchar(100)` : "text",
-				(col) => col.references("revisions.id"),
+			.addColumn("live_revision_id", mssql ? sql`nvarchar(100)` : "text", (col) =>
+				col.references("revisions.id"),
 			)
-			.addColumn(
-				"draft_revision_id",
-				mssql ? sql`nvarchar(100)` : "text",
-				(col) => col.references("revisions.id"),
+			.addColumn("draft_revision_id", mssql ? sql`nvarchar(100)` : "text", (col) =>
+				col.references("revisions.id"),
 			)
-			.addColumn(
-				"locale",
-				mssql ? sql`nvarchar(16)` : "text",
-				(col) => col.notNull().defaultTo("en"),
+			.addColumn("locale", mssql ? sql`nvarchar(16)` : "text", (col) =>
+				col.notNull().defaultTo("en"),
 			)
 			.addColumn("translation_group", mssql ? sql`nvarchar(100)` : "text");
 		if (options.ifNotExists && !mssql) table = table.ifNotExists();
@@ -2157,7 +2148,7 @@ export class SchemaRegistry {
 			.on(tableName)
 			.columns(index.columns as never);
 		if (index.unique) builder = builder.unique();
-		if (index.where) builder = builder.where(sql.raw(index.where));
+		if (index.where) builder = builder.where(sql.raw<SqlBool>(index.where));
 		await builder.execute();
 	}
 
@@ -2228,10 +2219,12 @@ export class SchemaRegistry {
 			if (!collectionSlug) return;
 			const tableName = this.getTableName(collectionSlug);
 			for (const name of [this.getFieldIndexName(fieldId), this.getLocaleFieldIndexName(fieldId)]) {
-				await sql.raw(`
+				await sql
+					.raw(`
 					IF EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'${name.replaceAll("'", "''")}' AND object_id = OBJECT_ID(N'${tableName.replaceAll("'", "''")}'))
 					DROP INDEX ${sql.ref(name).compile(conn).sql} ON ${sql.ref(tableName).compile(conn).sql}
-				`).execute(conn);
+				`)
+					.execute(conn);
 			}
 			return;
 		}

@@ -680,23 +680,23 @@ export class ContentRepository {
 		// Check if the base slug is available
 		const existing = locale
 			? await (isMssql(this.db)
-				? sql<{ slug: string }>`
+					? sql<{ slug: string }>`
 						SELECT TOP 1 slug FROM ${sql.ref(tableName)}
 						WHERE slug = ${baseSlug}
 						AND ${localeMatches("locale", locale)}
 					`.execute(this.db)
-				: sql<{ slug: string }>`
+					: sql<{ slug: string }>`
 						SELECT slug FROM ${sql.ref(tableName)}
 						WHERE slug = ${baseSlug}
 						AND ${localeMatches("locale", locale)}
 						LIMIT 1
 					`.execute(this.db))
 			: await (isMssql(this.db)
-				? sql<{ slug: string }>`
+					? sql<{ slug: string }>`
 						SELECT TOP 1 slug FROM ${sql.ref(tableName)}
 						WHERE slug = ${baseSlug}
 					`.execute(this.db)
-				: sql<{ slug: string }>`
+					: sql<{ slug: string }>`
 						SELECT slug FROM ${sql.ref(tableName)}
 						WHERE slug = ${baseSlug}
 						LIMIT 1
@@ -710,12 +710,12 @@ export class ContentRepository {
 		const prefix = `${baseSlug}-`;
 		const candidates = locale
 			? await (isMssql(this.db)
-				? sql<{ slug: string }>`
+					? sql<{ slug: string }>`
 						SELECT slug FROM ${sql.ref(tableName)}
 						WHERE (slug = ${baseSlug} OR SUBSTRING(slug, 1, LEN(${prefix})) = ${prefix})
 						AND ${localeMatches("locale", locale)}
 					`.execute(this.db)
-				: sql<{ slug: string }>`
+					: sql<{ slug: string }>`
 						SELECT slug FROM ${sql.ref(tableName)}
 						WHERE (slug = ${baseSlug} OR substr(slug, 1, length(${prefix})) = ${prefix})
 						AND ${localeMatches("locale", locale)}
@@ -974,13 +974,13 @@ export class ContentRepository {
 					ORDER BY ${localeOrder("locale", locale)}, id ASC
 				`.execute(this.db)
 			: await (isMssql(this.db)
-				? sql<Record<string, unknown>>`
+					? sql<Record<string, unknown>>`
 						SELECT TOP 1 * FROM ${sql.ref(tableName)}
 						WHERE slug = ${slug}
 						AND deleted_at IS NULL
 						ORDER BY ${defaultLocaleFirst("locale")}, locale ASC, id ASC
 					`.execute(this.db)
-				: sql<Record<string, unknown>>`
+					: sql<Record<string, unknown>>`
 						SELECT * FROM ${sql.ref(tableName)}
 						WHERE slug = ${slug}
 						AND deleted_at IS NULL
@@ -1029,13 +1029,13 @@ export class ContentRepository {
 					ORDER BY ${localeOrder("locale", locale)}, id ASC
 				`.execute(this.db)
 			: await (isMssql(this.db)
-				? sql<Record<string, unknown>>`
+					? sql<Record<string, unknown>>`
 						SELECT TOP 1 * FROM ${sql.ref(tableName)}
 						WHERE slug = ${slug}
 						ORDER BY CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END,
 							${defaultLocaleFirst("locale")}, locale ASC, id ASC
 					`.execute(this.db)
-				: sql<Record<string, unknown>>`
+					: sql<Record<string, unknown>>`
 						SELECT * FROM ${sql.ref(tableName)}
 						WHERE slug = ${slug}
 						ORDER BY CASE WHEN deleted_at IS NULL THEN 1 ELSE 0 END,

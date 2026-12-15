@@ -7,7 +7,11 @@
 import type { Kysely } from "kysely";
 import { sql } from "kysely";
 
-import { isMssql, isSqlite, tableExists as dialectTableExists } from "../database/dialect-helpers.js";
+import {
+	isMssql,
+	isSqlite,
+	tableExists as dialectTableExists,
+} from "../database/dialect-helpers.js";
 import type { Database } from "../database/types.js";
 import { validateIdentifier } from "../database/validate.js";
 import { isStoragelessFieldRow } from "../schema/types.js";

@@ -15,7 +15,7 @@ import { PLACEHOLDER_TOKEN } from "../format/media-refs.js";
 import type { PlanBlockerCode } from "../format/plan.js";
 import type { FieldColumnType } from "../format/transformations.js";
 
-export type TargetDialect = "sqlite" | "postgres";
+export type TargetDialect = "sqlite" | "postgres" | "mssql";
 
 export interface FieldInfo {
 	columnType: FieldColumnType;
@@ -163,7 +163,7 @@ export function checkRecordNumbers(
 	dialect: TargetDialect,
 ): ValueCheckResult {
 	const result: ValueCheckResult = { issues: [], float4Rounded: 0 };
-	if (dialect !== "postgres") return result;
+	if (dialect !== "postgres" && dialect !== "mssql") return result;
 	for (const [property, value] of Object.entries(record)) {
 		if (typeof value !== "number" || JSON_PROPERTIES.has(property)) continue;
 		if (REAL_PROPERTIES.has(property)) {
@@ -333,7 +333,7 @@ export function checkEntryFields(
 			result.issues.push(mismatch(slug, "Value does not fit the field's column type"));
 			continue;
 		}
-		if (dialect !== "postgres" || typeof value !== "number") continue;
+		if ((dialect !== "postgres" && dialect !== "mssql") || typeof value !== "number") continue;
 		if (info.columnType === "INTEGER" && !isInt4(value)) {
 			result.issues.push({
 				code: "integer_out_of_range",

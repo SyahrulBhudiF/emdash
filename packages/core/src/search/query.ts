@@ -7,8 +7,8 @@
 import type { Kysely, RawBuilder } from "kysely";
 import { sql } from "kysely";
 
-import { encodeCursor, decodeCursor, InvalidCursorError } from "../database/repositories/types.js";
 import { isMssql } from "../database/dialect-helpers.js";
+import { encodeCursor, decodeCursor, InvalidCursorError } from "../database/repositories/types.js";
 import type { Database } from "../database/types.js";
 import { validateIdentifier } from "../database/validate.js";
 import { resolveConfiguredLocale } from "../i18n/config.js";
@@ -561,12 +561,7 @@ async function searchSingleCollectionMssql(
 					? "title"
 					: undefined
 			: titleCandidate;
-	const fields =
-		options.scope === "title"
-			? titleColumn
-				? [titleColumn]
-				: []
-			: searchableFields;
+	const fields = options.scope === "title" ? (titleColumn ? [titleColumn] : []) : searchableFields;
 	if (fields.length === 0) return [];
 	for (const field of fields) validateIdentifier(field, "searchable field");
 	if (titleColumn) validateIdentifier(titleColumn, "title field");

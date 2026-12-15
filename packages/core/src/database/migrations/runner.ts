@@ -1,13 +1,13 @@
 import { type Kysely, sql } from "kysely";
 import { type Migration, type MigrationProvider, Migrator } from "kysely/migration";
 
+import { isMssql } from "../dialect-helpers.js";
 import {
 	busyLockHeldSince,
 	MIGRATION_LOCK_TABLE,
 	migrationLockHeldMessage,
 } from "../migration-lock.js";
 import { MIGRATION_LOCK_BUSY_MESSAGE } from "../pg-migration-lock.js";
-import { isMssql } from "../dialect-helpers.js";
 import type { Database } from "../types.js";
 // Import migrations statically for bundling
 import * as m001 from "./001_initial.js";
@@ -728,14 +728,17 @@ async function runMssqlMigrations(
 			);
 		}
 		await db.transaction().execute(async (trx) => {
-			await sql.raw(`
+			await sql
+				.raw(`
 				IF OBJECT_ID(N'[_emdash_migrations]', N'U') IS NULL
 				CREATE TABLE [_emdash_migrations] (
 					[name] nvarchar(255) NOT NULL PRIMARY KEY,
 					[timestamp] varchar(34) NOT NULL
 				)
-			`).execute(trx);
-			await sql.raw(`
+			`)
+				.execute(trx);
+			await sql
+				.raw(`
 				IF OBJECT_ID(N'[_emdash_migrations_lock]', N'U') IS NULL
 				CREATE TABLE [_emdash_migrations_lock] (
 					[id] nvarchar(255) NOT NULL PRIMARY KEY,
@@ -743,7 +746,8 @@ async function runMssqlMigrations(
 				);
 				IF NOT EXISTS (SELECT 1 FROM [_emdash_migrations_lock] WHERE [id] = 'migration_lock')
 				INSERT INTO [_emdash_migrations_lock] ([id], [is_locked]) VALUES ('migration_lock', 0);
-			`).execute(trx);
+			`)
+				.execute(trx);
 			await createMssqlBaselineSchema(trx);
 			const timestamp = new Date().toISOString();
 			const values = sql.join(

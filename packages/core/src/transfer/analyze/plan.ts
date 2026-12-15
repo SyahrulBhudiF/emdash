@@ -175,17 +175,18 @@ export function buildPlan(inputs: PlanInputs, bylines: PrincipalBylines): SiteIm
 	if (inputs.localeRecasing.length > 0) {
 		transformations.push({ code: "locale_recased", locales: [...inputs.localeRecasing] });
 	}
-	if (inputs.target.dialect === "postgres") {
-		if (summary.searchEnabledCollections.length > 0) {
-			transformations.push({
-				code: "search_unsupported",
-				kind: "collection",
-				ids: summary.searchEnabledCollections.slice(0, MAX_LISTED_IDS),
-			});
-		}
-		if (summary.float4Rounded > 0) {
-			transformations.push({ code: "float4_rounded", count: summary.float4Rounded });
-		}
+	if (inputs.target.dialect === "postgres" && summary.searchEnabledCollections.length > 0) {
+		transformations.push({
+			code: "search_unsupported",
+			kind: "collection",
+			ids: summary.searchEnabledCollections.slice(0, MAX_LISTED_IDS),
+		});
+	}
+	if (
+		(inputs.target.dialect === "postgres" || inputs.target.dialect === "mssql") &&
+		summary.float4Rounded > 0
+	) {
+		transformations.push({ code: "float4_rounded", count: summary.float4Rounded });
 	}
 
 	const plan: SiteImportPlan = {
