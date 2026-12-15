@@ -482,11 +482,13 @@ async function resolveSearchResultUrl(
 	);
 }
 
+const MSSQL_SEARCH_OPERATOR = /^(AND|OR|NOT|NEAR)$/i;
+
 function parseMssqlSearchTerms(query: string): string[] {
 	const terms = query.match(/"[^"]+"|\S+/g) ?? [];
 	return terms
 		.map((term) => term.replace(/^"|"$/g, "").trim())
-		.filter((term) => term.length > 0 && !/^(AND|OR|NOT|NEAR)$/i.test(term));
+		.filter((term) => term.length > 0 && !MSSQL_SEARCH_OPERATOR.test(term));
 }
 
 function collectJsonText(value: unknown, output: string[]): void {
@@ -521,11 +523,11 @@ function buildMssqlSnippet(source: string | null, terms: string[]): string | und
 	const firstMatch = terms
 		.map((term) => lower.indexOf(term.toLowerCase()))
 		.filter((index) => index >= 0)
-		.sort((a, b) => a - b)[0];
+		.toSorted((a, b) => a - b)[0];
 	const start = firstMatch === undefined ? 0 : Math.max(0, firstMatch - 60);
 	const snippet = text.slice(start, start + 220);
 	let marked = snippet;
-	for (const term of [...terms].sort((a, b) => b.length - a.length)) {
+	for (const term of terms.toSorted((a, b) => b.length - a.length)) {
 		const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 		if (!escaped) continue;
 		marked = marked.replace(new RegExp(`(${escaped})`, "gi"), "<mark>$1</mark>");

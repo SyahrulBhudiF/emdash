@@ -25,7 +25,6 @@ import {
 	TableNode,
 	TopNode,
 	ValueNode,
-	type WhereNode,
 } from "kysely";
 import * as Tarn from "tarn";
 import * as Tedious from "tedious";
@@ -317,7 +316,7 @@ class EmDashMssqlQueryCompiler extends MssqlQueryCompiler {
 			this.append(" when matched");
 			if (conflict.updateWhere) {
 				this.append(" and ");
-				this.visitNode((conflict.updateWhere as WhereNode).where);
+				this.visitNode(conflict.updateWhere.where);
 			}
 			this.append(" then update set ");
 			this.compileList(conflict.updates, ", ");

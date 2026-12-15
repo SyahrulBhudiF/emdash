@@ -2,7 +2,13 @@
 // SQL Server uses explicit bounded nvarchar keys for indexed columns and
 // nvarchar(max) for unindexed text/JSON payloads.
 
-import { type Kysely, type SqlBool, sql } from "kysely";
+import {
+	type CreateTableBuilder,
+	type Kysely,
+	type OnModifyForeignAction,
+	type SqlBool,
+	sql,
+} from "kysely";
 
 export interface MssqlColumnSpec {
 	name: string;
@@ -23,8 +29,8 @@ export interface MssqlTableSpec {
 		columns: string[];
 		targetTable: string;
 		targetColumns: string[];
-		onDelete?: string;
-		onUpdate?: string;
+		onDelete?: OnModifyForeignAction;
+		onUpdate?: OnModifyForeignAction;
 	}[];
 }
 
@@ -8020,7 +8026,7 @@ function columnType(type: string) {
 
 export async function createMssqlBaselineSchema<DB>(db: Kysely<DB>): Promise<void> {
 	for (const table of MSSQL_BASELINE_TABLES) {
-		let builder = db.schema.createTable(table.name);
+		let builder: CreateTableBuilder<string, string> = db.schema.createTable(table.name);
 		for (const column of table.cols) {
 			builder = builder.addColumn(column.name, columnType(column.mssqlType), (col) => {
 				let result = col;
@@ -8034,21 +8040,21 @@ export async function createMssqlBaselineSchema<DB>(db: Kysely<DB>): Promise<voi
 			});
 		}
 		if (table.pk.columns.length > 0) {
-			builder = builder.addPrimaryKeyConstraint(table.pk.name, table.pk.columns as never);
+			builder = builder.addPrimaryKeyConstraint(table.pk.name, table.pk.columns);
 		}
 		for (const unique of table.uniques) {
-			builder = builder.addUniqueConstraint(unique.name, unique.columns as never);
+			builder = builder.addUniqueConstraint(unique.name, unique.columns);
 		}
 		for (const fk of table.fks) {
 			builder = builder.addForeignKeyConstraint(
 				fk.name,
-				fk.columns as never,
+				fk.columns,
 				fk.targetTable,
-				fk.targetColumns as never,
+				fk.targetColumns,
 				(cb) => {
 					let result = cb;
-					if (fk.onDelete) result = result.onDelete(fk.onDelete as "cascade" | "set null");
-					if (fk.onUpdate) result = result.onUpdate(fk.onUpdate as "cascade" | "set null");
+					if (fk.onDelete) result = result.onDelete(fk.onDelete);
+					if (fk.onUpdate) result = result.onUpdate(fk.onUpdate);
 					return result;
 				},
 			);
@@ -8056,10 +8062,7 @@ export async function createMssqlBaselineSchema<DB>(db: Kysely<DB>): Promise<voi
 		await builder.execute();
 	}
 	for (const index of MSSQL_BASELINE_INDEXES) {
-		let builder = db.schema
-			.createIndex(index.name)
-			.on(index.table)
-			.columns(index.columns as never);
+		let builder = db.schema.createIndex(index.name).on(index.table).columns(index.columns);
 		if (index.unique) builder = builder.unique();
 		if (index.where)
 			builder = builder.where(sql.raw<SqlBool>(index.where.replaceAll("COLLATE NOCASE", "")));

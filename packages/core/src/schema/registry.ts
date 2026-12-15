@@ -2143,10 +2143,7 @@ export class SchemaRegistry {
 		index: { name: string; columns: string[]; unique?: boolean; where?: string },
 	): Promise<void> {
 		if (await indexExists(conn, index.name)) return;
-		let builder = conn.schema
-			.createIndex(index.name)
-			.on(tableName)
-			.columns(index.columns as never);
+		let builder = conn.schema.createIndex(index.name).on(tableName).columns(index.columns);
 		if (index.unique) builder = builder.unique();
 		if (index.where) builder = builder.where(sql.raw<SqlBool>(index.where));
 		await builder.execute();
